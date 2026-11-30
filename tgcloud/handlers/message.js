@@ -11,7 +11,7 @@ import { getEngine, translateAuto } from '../lib/translate.js';
 import { PROVIDERS, looksLikeKey, detectProviderByCall, getTextEngine } from '../lib/llm.js';
 import { getChatGPTConfig } from '../lib/chatgpt.js';
 import { askFree, askInChat, isChatMode, setChatMode } from '../lib/ask.js';
-import { createDraft, sendRich } from '../lib/stream.js';
+import { createDraft, sendRich, GenerationStopped } from '../lib/stream.js';
 import { DEFAULT_GEMINI_MODEL } from '../lib/gemini.js';
 import { buildModelMenu } from '../lib/models_menu.js';
 import { LANGS, getLang, langsText } from '../lib/langs.js';
@@ -83,7 +83,13 @@ export default async function (message) {
   const answerLive = async (ask) => {
     const draft = createDraft(chat_id);
     await draft.start();
-    return sendRich(chat_id, await ask(draft.onEvent));
+    try {
+      return await sendRich(chat_id, await ask(draft.onEvent));
+    } catch (e) {
+      if (!(e instanceof GenerationStopped)) throw e;
+      // Keep what was written so far as a real message.
+      return reply(`${e.partial || '…'}\n\n⏹ To‘xtatildi`);
+    }
   };
 
   // Chat mode: every plain message goes to ChatGPT (with memory) until /stop.

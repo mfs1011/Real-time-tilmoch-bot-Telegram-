@@ -26,6 +26,7 @@ export async function askFree(question, { conversation = null, keep = false, tim
         : await chatGPT(cfg, question, opts);
       return { ...r, engine: 'ChatGPT' };
     } catch (e) {
+      if (e?.name === 'GenerationStopped') throw e; // user pressed stop — no fallback
       failure = e;
       console.error('ChatGPT ask failed:', e.message ?? e);
     }

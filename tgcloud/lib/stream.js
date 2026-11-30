@@ -1,13 +1,28 @@
-// Live answers in the private chat: Telegram's sendMessageDraft (Bot API 9.3+)
-// shows "Thinking…" and then the text as ChatGPT writes it; the final answer is
-// sent as a formatted (HTML) message.
+// Live answers in the private chat via sendMessageDraft (Bot API 9.3+): empty
+// text shows Telegram's animated "Thinking…" dots, then the text as ChatGPT
+// writes it (the client keeps animated dots at the end until the final message),
+// plus a stop button (can_stop, 10.3). Plain drafts on purpose: rich drafts
+// (sendRichMessageDraft + <tg-thinking>) lose those dot animations.
 // No setTimeout in the runtime: drafts are throttled by Date.now() and refreshed
 // on the server's {"wait": true} heartbeats (a draft lives ~30 s).
 import { api } from 'sdk';
 import { splitMessage, TG_LIMIT } from './ask.js';
+import { getSetting, setSetting } from './settings.js';
 
 const DRAFT_INTERVAL_MS = 1_000;
 const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+// Thrown from onEvent when the user pressed the stop button; carries what was shown.
+export class GenerationStopped extends Error {
+  constructor(partial) {
+    super('stopped');
+    this.name = 'GenerationStopped';
+    this.partial = partial;
+  }
+}
+
+// Set by handlers/stopped_message_generation.js.
+export const stopKey = (chatId, draftId) => `genstop:${chatId}:${draftId}`;
 
 let lastDraftId = 0;
 
@@ -17,24 +32,27 @@ export function createDraft(chat_id) {
   lastDraftId = draft_id;
   let shown = '';
   let lastAt = 0;
-
-  const send = (text) => api.sendMessageDraft({ chat_id, draft_id, text }).catch(() => {});
+  const send = (text) => api.sendMessageDraft({ chat_id, draft_id, text, can_stop: true }).catch(() => {});
 
   return {
-    // Empty text → Telegram shows its animated "Thinking…"
+    draft_id,
+    get partial() { return shown; },
+    // Empty text → Telegram's animated "Thinking…".
     start: () => send(''),
     // Streaming callback for askFree/askInChat.
     async onEvent(msg) {
       const now = Date.now();
-      if (msg.partial != null) {
-        if (now - lastAt < DRAFT_INTERVAL_MS) return;
-        shown = msg.partial.length > TG_LIMIT ? `…${msg.partial.slice(-(TG_LIMIT - 1))}` : msg.partial;
-        lastAt = now;
-        await send(shown);
-      } else if (msg.wait) {
-        lastAt = now;
-        await send(shown);
+      if (msg.partial == null && !msg.wait) return;
+      if (msg.partial != null && now - lastAt < DRAFT_INTERVAL_MS) return;
+      if (await getSetting(stopKey(chat_id, draft_id))) {
+        await setSetting(stopKey(chat_id, draft_id), '');
+        throw new GenerationStopped(shown);
       }
+      if (msg.partial != null) {
+        shown = msg.partial.length > TG_LIMIT ? `…${msg.partial.slice(-(TG_LIMIT - 1))}` : msg.partial;
+      }
+      lastAt = now;
+      await send(shown);
     },
   };
 }
