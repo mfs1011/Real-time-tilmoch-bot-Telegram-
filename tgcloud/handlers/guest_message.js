@@ -11,7 +11,8 @@ import { getOwnerId, getSetting, setSetting } from '../lib/settings.js';
 import { getUser } from '../lib/access.js';
 import { askFree, TG_LIMIT, pickAnswerFile, answerFile } from '../lib/ask.js';
 
-const GUEST_TIMEOUT_MS = 30_000;
+// The platform kills an invocation at 30 s: ChatGPT gets 15 s, Gemini answers if it's late.
+const GUEST_TIMEOUT_MS = 15_000;
 const fit = (s) => (s.length > TG_LIMIT ? `${s.slice(0, TG_LIMIT - 1)}…` : s);
 
 async function mayUse(userId) {

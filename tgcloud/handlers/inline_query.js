@@ -56,7 +56,7 @@ export default async function (query) {
     // Wait longer than for translations: each request is a slow browser chat.
     if (!(await settle(query.from.id, query.id, 1500))) return;
     try {
-      const r = await askFree(question, { userId: query.from.id, timeoutMs: 20_000 });
+      const r = await askFree(question, { userId: query.from.id, timeoutMs: 15_000 }); // 30 s platform limit
       const by = r.engine === 'ChatGPT' ? '🤖 ChatGPT' : `🤖 ${r.engine}`;
       const fit = (s) => (s.length > TG_LIMIT ? `${s.slice(0, TG_LIMIT - 1)}…` : s);
       const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
