@@ -58,6 +58,10 @@ export function createDraft(chat_id) {
 }
 
 // Final answer: Telegram HTML when the server gave it and it fits, plain text otherwise.
+// Rich messages (Bot API 10.1) take Markdown directly — Gemini answers in
+// Markdown — and allow up to 32768 characters.
+export const RICH_LIMIT = 32_768;
+
 export async function sendRich(chat_id, r) {
   const fallback = r.engine === 'ChatGPT' ? '' : `${r.engine} (ChatGPT ishlamadi)`;
   if (r.html) {
@@ -76,6 +80,13 @@ export async function sendRich(chat_id, r) {
     }
   }
   const plain = fallback ? `${r.text}\n\n— ${fallback}` : r.text;
+  if (!r.html && plain.length <= RICH_LIMIT) {
+    try {
+      return await api.sendRichMessage({ chat_id, rich_message: { markdown: fallback ? `${r.text}\n\n_— ${fallback}_` : r.text } });
+    } catch (e) {
+      console.error('rich markdown rejected, sending plain text:', e.description ?? e.message ?? e);
+    }
+  }
   let last;
   for (const part of splitMessage(plain)) {
     last = await api.sendMessage({ chat_id, text: part, link_preview_options: { is_disabled: true } });

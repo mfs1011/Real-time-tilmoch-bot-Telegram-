@@ -10,6 +10,7 @@ import { api } from 'sdk';
 import { getOwnerId, getSetting, setSetting } from '../lib/settings.js';
 import { getUser } from '../lib/access.js';
 import { askFree, TG_LIMIT, pickAnswerFile, answerFile } from '../lib/ask.js';
+import { RICH_LIMIT } from '../lib/stream.js';
 
 // The platform kills an invocation at 30 s: ChatGPT gets 15 s, Gemini answers if it's late.
 const GUEST_TIMEOUT_MS = 15_000;
@@ -91,7 +92,17 @@ export default async function (message, ctx) {
       result: { type: 'article', id: 'answer', title: 'Javob', input_message_content: content },
     });
 
-    // Formatted when the server gave HTML and it fits; plain text otherwise.
+    // Gemini (and file answers) reply in Markdown → rich message (Bot API 10.1,
+    // allowed in guest results), up to 32768 chars.
+    if (!r.html && r.text.length <= RICH_LIMIT) {
+      try {
+        await answer({ rich_message: { markdown: r.text } });
+        return step('sent (rich markdown)');
+      } catch (e) {
+        step(`rich rejected: ${e.code ?? ''} ${String(e.description ?? e.message ?? e).slice(0, 120)}`);
+      }
+    }
+    // ChatGPT gives Telegram HTML; plain text as the last resort.
     if (r.html && r.html.length <= TG_LIMIT) {
       try {
         await answer({ message_text: r.html, parse_mode: 'HTML', link_preview_options: { is_disabled: true } });
