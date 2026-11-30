@@ -8,7 +8,10 @@ import {
   getFavLangs, setFavLangs, MAX_FAVS, setDialect,
 } from '../lib/settings.js';
 import { getEngine, translateAuto } from '../lib/translate.js';
-import { PROVIDERS, looksLikeKey, detectProviderByCall } from '../lib/llm.js';
+import { PROVIDERS, looksLikeKey, detectProviderByCall, getTextEngine, setUserKey, getProvider } from '../lib/llm.js';
+import { getChatGPTConfig } from '../lib/chatgpt.js';
+import { askFree, askInChat, isChatMode, setChatMode } from '../lib/ask.js';
+import { createDraft, sendRich, GenerationStopped } from '../lib/stream.js';
 import { DEFAULT_GEMINI_MODEL } from '../lib/gemini.js';
 import { buildModelMenu } from '../lib/models_menu.js';
 import { LANGS, getLang, langsText } from '../lib/langs.js';
@@ -16,10 +19,14 @@ import { helpText, parseQuery, execute } from '../lib/commands.js';
 import { accessOf, requestAccess, setStatus, removeUser, buildUsersMenu } from '../lib/access.js';
 import { pickMedia, handleMedia, sendWithVoiceButton, sendSpeech, speechOpts } from '../lib/voice.js';
 import { langFor } from '../lib/dialects.js';
+import { syncCommands } from '../lib/bot_commands.js';
 import { ttsUsage, modelLabel, FREE_MODEL } from '../lib/tts.js';
+import { checkGapirKey, GAPIR_MAX_CHARS } from '../lib/gapir.js';
+import { buildUzMenu } from '../lib/uzvoice.js';
 import { buildDialectMenu, buildVoiceMenu, buildPersonaMenu } from '../lib/prefs_menu.js';
 
-const OWNER_ONLY = new Set(['/key', '/delkey', '/model', '/users', '/allow', '/deny']);
+// /key and /delkey are per user (everyone sets their own Gemini key), so not here.
+const OWNER_ONLY = new Set(['/ttskey', '/model', '/engine', '/users', '/allow', '/deny']);
 
 export default async function (message) {
   if (message.chat.type !== 'private') return;
@@ -43,8 +50,9 @@ export default async function (message) {
   const isOwner = access === 'owner';
 
   // A bare API key is never translated. Owner: treat as /key. Others: just drop it.
+  // Anyone with access can set their own key this way; strangers' keys are just deleted.
   if (msgText && looksLikeKey(msgText)) {
-    if (!isOwner) {
+    if (!access) {
       await api.deleteMessage({ chat_id, message_id: message.message_id }).catch(() => {});
       return reply('Bu kalitga o‘xshaydi — tarjima qilinmadi va o‘chirildi.');
     }
@@ -66,7 +74,30 @@ export default async function (message) {
 
   if (media) {
     try {
-      return await handleMedia(chat_id, media, await myLang());
+      return await handleMedia(chat_id, media, await myLang(), message.from.id);
+    } catch (e) {
+      console.error(e);
+      return reply(`⚠️ ${e.message ?? e}`);
+    }
+  }
+
+  // Free-form answer: live draft while ChatGPT writes, then a formatted message.
+  const answerLive = async (ask) => {
+    const draft = createDraft(chat_id);
+    await draft.start();
+    try {
+      return await sendRich(chat_id, await ask(draft.onEvent));
+    } catch (e) {
+      if (!(e instanceof GenerationStopped)) throw e;
+      // Keep what was written so far as a real message.
+      return reply(`${e.partial || '…'}\n\n⏹ To‘xtatildi`);
+    }
+  };
+
+  // Chat mode: every plain message goes to ChatGPT (with memory) until /stop.
+  if (!cmd.startsWith('/') && (await isChatMode(message.from.id))) {
+    try {
+      return await answerLive((onEvent) => askInChat(message.from.id, msgText, { onEvent }));
     } catch (e) {
       console.error(e);
       return reply(`⚠️ ${e.message ?? e}`);
@@ -74,11 +105,34 @@ export default async function (message) {
   }
 
   switch (cmd) {
+    case '/ask': {
+      if (!arg) return reply('Format: /ask <savol>\nMasalan: /ask Laravel Octane nima?');
+      try {
+        return await answerLive((onEvent) => askFree(arg, { userId: message.from.id, onEvent }));
+      } catch (e) {
+        console.error(e);
+        return reply(`⚠️ ${e.message ?? e}`);
+      }
+    }
+
+    case '/chat':
+    case '/new':
+      await setChatMode(message.from.id, true);
+      return reply(cmd === '/new'
+        ? '🆕 Yangi suhbat boshlandi. Savolingizni yozing.'
+        : '💬 Suhbat rejimi yoqildi: endi har bir xabaringiz ChatGPT’ga boradi va u oldingi gaplarni eslab qoladi.\n/new — yangi suhbat, /stop — tarjima rejimiga qaytish.');
+
+    case '/stop':
+      await setChatMode(message.from.id, false);
+      return reply('🔁 Tarjima rejimiga qaytildi.');
+
     case '/start':
       // Deep link from the inline hint button: t.me/bot?start=persona
       if (arg === 'persona') return api.sendMessage({ chat_id, ...(await buildPersonaMenu(message.from.id)) });
     // falls through
     case '/help': {
+      // Keep Telegram's "/" menu in sync (cheap, idempotent); never block the reply on it.
+      if (isOwner) await syncCommands(message.from.id).catch((e) => console.error('setMyCommands', e));
       const me = await api.getMe();
       return reply(helpText(isOwner, me.username));
     }
@@ -99,16 +153,37 @@ export default async function (message) {
       } catch (e) {
         return reply(`❌ Kalit ishlamadi, saqlanmadi (xabaringiz o‘chirildi).\n${e.message ?? e}`);
       }
-      await setSetting('llm_key', key);
-      await setSetting('llm_provider', provider);
+      await setUserKey(message.from.id, key, provider);
       const label = PROVIDERS[provider].label;
-      return reply(`🔑 ${label} kaliti tekshirildi va saqlandi, xabaringiz o‘chirildi. Endi tarjimalar ${label} orqali.`);
+      return reply([
+        `🔑 ${label} kaliti tekshirildi va saqlandi, xabaringiz o‘chirildi.`,
+        isOwner
+          ? `Bu botning asosiy kaliti. Endi tarjimalar ${label} orqali.`
+          : `Endi tarjima, ovoz va savollaringiz shu kalit — o‘z limitingiz hisobidan ishlaydi.\n⚠️ Kalit bot bazasida saqlanadi va bot egasi uni ko‘ra oladi. Xavfsizlik uchun AI Studio’da kalitni “Gemini API only” bilan cheklang. O‘chirish: /delkey`,
+      ].join('\n'));
+    }
+
+    case '/uzovoz':
+      return api.sendMessage({ chat_id, ...(await buildUzMenu(message.from.id)) });
+
+    case '/ttskey': {
+      // gapir (o'zbekcha ovoz serveri) kaliti. `/ttskey off` — o'chirish.
+      await api.deleteMessage({ chat_id, message_id: message.message_id }).catch(() => {});
+      const key = arg.trim();
+      if (!key) return reply('Format: /ttskey <kalit>   (o‘chirish: /ttskey off)');
+      if (key === 'off') {
+        await setSetting('gapir_key', '');
+        return reply('gapir kaliti o‘chirildi. O‘zbekcha ovoz endi Gemini / Google orqali.');
+      }
+      const err = await checkGapirKey(key);
+      if (err) return reply(`❌ gapir kaliti saqlanmadi (xabaringiz o‘chirildi): ${err}`);
+      await setSetting('gapir_key', key);
+      return reply(`🔑 gapir kaliti saqlandi, xabaringiz o‘chirildi. O‘zbekcha matn (${GAPIR_MAX_CHARS} belgigacha) endi Gapiring ovozida.`);
     }
 
     case '/delkey':
-      await setSetting('llm_key', '');
-      await setSetting('llm_provider', '');
-      return reply('Kalit o‘chirildi. Endi Google Translate ishlatiladi.');
+      await setUserKey(message.from.id, '', '');
+      return reply('Kalitingiz o‘chirildi. Endi faqat bepul imkoniyatlar: Google Translate va bepul ovoz.');
 
     case '/model': {
       if (arg) {
@@ -121,6 +196,23 @@ export default async function (message) {
         console.error(e);
         return reply(`⚠️ ${e.message ?? e}\nQo‘lda: /model <model> (hozirgi: ${(await getSetting('gemini_model')) || DEFAULT_GEMINI_MODEL})`);
       }
+    }
+
+    case '/engine': {
+      // `/engine chatgpt` — text via our gpt-api server; `/engine default` — via the API key.
+      const want = arg.toLowerCase();
+      if (want === 'chatgpt') {
+        if (!(await getChatGPTConfig())) return reply('gpt-api manzili/tokeni sozlanmagan.');
+        await setSetting('text_engine', 'chatgpt');
+        return reply('✅ Matn tarjimalari endi ChatGPT orqali. Xato yoki sekin bo‘lsa, kalit (Gemini/Claude) ishlatiladi.');
+      }
+      if (want === 'default') {
+        await setSetting('text_engine', '');
+        return reply('✅ Matn tarjimalari kalit (Gemini/Claude) yoki Google orqali.');
+      }
+      return reply(`Hozirgi: ${await getTextEngine()}
+/engine chatgpt — ChatGPT (gpt-api server)
+/engine default — kalit / Google`);
     }
 
     case '/users':
@@ -196,7 +288,9 @@ export default async function (message) {
       return api.sendMessage({ chat_id, ...(await buildPersonaMenu(message.from.id)) });
 
     case '/limits': {
-      const rows = await ttsUsage();
+      const own = await getProvider(message.from.id);
+      if (!own && !isOwner) return reply('Sizda kalit yo‘q — ovozlar bepul Google ovozida. O‘z Gemini kalitingiz: /key <kalit>');
+      const rows = await ttsUsage(own?.provider === 'gemini' ? own.key : null, isOwner);
       const now = Date.now();
       const lines = rows.map(({ model, used, downUntil }) => {
         const down = downUntil > now ? ` — ⛔ limit tugagan, ~${Math.ceil((downUntil - now) / 60000)} daq.` : '';
@@ -215,9 +309,9 @@ export default async function (message) {
 
     case '/status': {
       const lang = await getDefaultLang(message.from.id);
-      if (!isOwner) return reply(`Standart tilingiz: ${lang}`);
-      const engine = await getEngine();
-      return reply(`Dvijok: ${engine === 'google' ? 'Google Translate (bepul)' : engine}\nStandart til: ${lang}`);
+      const engine = await getEngine(message.from.id);
+      const keyLine = isOwner ? '' : `\nKalit: ${(await getProvider(message.from.id)) ? 'o‘zingizniki ✅' : 'yo‘q — /key <kalit>'}`;
+      return reply(`Dvijok: ${engine === 'google' ? 'Google Translate (bepul)' : engine}\nStandart til: ${lang}${keyLine}`);
     }
 
     default: {
@@ -231,7 +325,7 @@ export default async function (message) {
           return await sendWithVoiceButton(chat_id, `${title}\n\n${text}`, parsed.kind === 'lang' ? text : null, accent, parsed.code);
         }
         const other = await myLang();
-        const r = await translateAuto(msgText, other);
+        const r = await translateAuto(msgText, other, message.from.id);
         const flag = (c) => getLang(c)?.flag ?? '🌐';
         return await sendWithVoiceButton(chat_id, `${flag(r.from)} ${r.from} → ${flag(r.to)} ${r.to}\n\n${r.translation}`,
           r.translation, r.to === other.code ? other.dialect : null, r.to);

@@ -3,21 +3,26 @@
 import { api, db, InputFile } from 'sdk';
 import { eq } from 'sdk/db';
 import { snippets, cache } from '../schema.js';
-import { getProvider } from './llm.js';
+import { getProvider, isOwnerId } from './llm.js';
 import { synthesize, modelLabel, isFreeModel, ptDay } from './tts.js';
 import { understandMedia } from './translate.js';
 import { getLang } from './langs.js';
 import { getVoice, getPersona } from './settings.js';
 import { getPersonaDef } from './dialects.js';
+import { getUzVoice } from './uzvoice.js';
+import { isUzbek } from './gapir.js';
 
 // TTS options for a user: a one-off persona (from "say qaroqchi …") wins,
 // then their saved character preset, then their plain voice.
 // lang: code of the spoken text (null = Uzbek/as typed) — used by the free fallback.
+// Uzbek text also gets the user's /uzovoz settings (a one-off persona still wins).
 export async function speechOpts(userId, accent = null, personaId = null, lang = null) {
   const persona = getPersonaDef(personaId) ?? getPersonaDef(await getPersona(userId));
+  const uz = isUzbek(lang) && !getPersonaDef(personaId) ? await getUzVoice(userId) : null;
+  // userId decides whose API key pays for the voice (see makeVoice).
   return persona
-    ? { voice: persona.voice, style: persona.style, accent, lang }
-    : { voice: await getVoice(userId), style: null, accent, lang };
+    ? { voice: persona.voice, style: persona.style, persona: persona.id, accent, lang, uz, userId }
+    : { voice: await getVoice(userId), style: null, persona: null, accent, lang, uz, userId };
 }
 
 const MAX_MEDIA_SECONDS = 300;
@@ -55,7 +60,7 @@ export async function sendWithVoiceButton(chat_id, body, speak, accent = null, l
 // ---- voice cache: same text + voice + style + accent → reuse Telegram file_id ----
 // Free (robotic) voices are kept only for the day, so a better Gemini voice is
 // made once the quota resets.
-const voiceKey = (text, o) => `voice2:${o.voice ?? ''}:${o.style ?? ''}:${o.accent ?? ''}:${o.lang ?? ''}:${text}`;
+const voiceKey = (text, o) => `voice2:${o.voice ?? ''}:${o.style ?? ''}:${o.accent ?? ''}:${o.lang ?? ''}${o.uz ? `:uz=${JSON.stringify(o.uz)}` : ''}:${text}`;
 
 async function getCachedVoice(key) {
   const raw = (await db.select().from(cache).where(eq(cache.key, key)).get())?.value;
@@ -86,9 +91,10 @@ async function makeVoice(text, opts, send) {
   const hit = await getCachedVoice(key);
   if (hit) return { fileId: hit.f, model: hit.m, seconds: hit.s, cached: true };
 
-  const p = await getProvider();
+  // The requester's own key; the owner's Uzbek voice server (gapir) only for the owner.
+  const p = await getProvider(opts.userId ?? null);
   const apiKey = p?.provider === 'gemini' ? p.key : null;
-  const { mp3, seconds, model } = await synthesize(apiKey, text, opts);
+  const { mp3, seconds, model } = await synthesize(apiKey, text, { ...opts, gapir: await isOwnerId(opts.userId ?? null) });
   const msg = await send(new InputFile(mp3, 'tarjima.mp3', { type: 'audio/mpeg' }), seconds, model);
   const fileId = msg.voice?.file_id ?? msg.audio?.file_id;
   if (!fileId) throw new Error('Telegram ovozni qabul qilmadi.');
@@ -134,7 +140,7 @@ export function pickMedia(m) {
 }
 
 // other: { code, name } — where Uzbek content gets translated to.
-export async function handleMedia(chat_id, media, other) {
+export async function handleMedia(chat_id, media, other, userId = null) {
   if ((media.file.duration ?? 0) > MAX_MEDIA_SECONDS) {
     return api.sendMessage({ chat_id, text: `Juda uzun — ${MAX_MEDIA_SECONDS / 60} daqiqagacha yuboring.` });
   }
@@ -143,7 +149,7 @@ export async function handleMedia(chat_id, media, other) {
   }
   await api.sendChatAction({ chat_id, action: 'typing' }).catch(() => {});
   const bytes = await api.getFileContent(media.file.file_id);
-  const r = await understandMedia(bytes, media.mime, media.kind, other);
+  const r = await understandMedia(bytes, media.mime, media.kind, other, userId);
   if (!r.original && !r.translation) {
     return api.sendMessage({ chat_id, text: media.kind === 'image' ? 'Rasmda matn topilmadi.' : 'Nutq aniqlanmadi.' });
   }
