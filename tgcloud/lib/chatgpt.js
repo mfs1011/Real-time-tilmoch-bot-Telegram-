@@ -6,7 +6,8 @@ import { fetch } from 'sdk';
 import { getSetting } from './settings.js';
 
 // Inline answers can't wait long; on timeout the caller falls back.
-export const TRANSLATE_TIMEOUT_MS = 20_000;
+// The platform kills an invocation at 30 s; leave room for the Gemini fallback.
+export const TRANSLATE_TIMEOUT_MS = 15_000;
 
 export async function getChatGPTConfig() {
   const url = await getSetting('gpt_url');
@@ -47,7 +48,7 @@ export async function chatGPT(cfg, prompt, { conversation = null, keep = false, 
 
 // Same, streamed: onEvent({ partial }) while ChatGPT writes, onEvent({ wait: true })
 // every few seconds of silence. Returns { text, html, conversation }.
-export async function chatGPTStream(cfg, prompt, { conversation = null, keep = false, timeoutMs = 120_000, onEvent } = {}) {
+export async function chatGPTStream(cfg, prompt, { conversation = null, keep = false, timeoutMs = 20_000, onEvent } = {}) {
   const res = await request(cfg, { ...bodyFor(prompt, { conversation, keep, timeoutMs }), stream: true });
   if (!res.ok) {
     const data = await res.json().catch(() => ({}));
