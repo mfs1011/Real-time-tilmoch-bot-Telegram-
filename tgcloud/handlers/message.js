@@ -88,9 +88,12 @@ export default async function (message) {
     try {
       return await sendRich(chat_id, await ask(draft.onEvent));
     } catch (e) {
-      if (!(e instanceof GenerationStopped)) throw e;
       // Keep what was written so far as a real message.
-      return reply(`${e.partial || '…'}\n\n⏹ To‘xtatildi`);
+      if (e instanceof GenerationStopped) return reply(`${e.partial || '…'}\n\n⏹ To‘xtatildi`);
+      if (e?.name === 'ChatGPTTimeout') {
+        return reply(`${e.partial}\n\n⏱ ChatGPT 20 soniyada tugatmadi — javob qisqartirildi. Qisqaroq so‘rang yoki “davom et” deb yozing (/chat rejimida).`);
+      }
+      throw e;
     }
   };
 

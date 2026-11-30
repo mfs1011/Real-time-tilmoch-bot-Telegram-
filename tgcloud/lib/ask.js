@@ -15,22 +15,46 @@ const KEY_SYSTEM = 'You are a helpful assistant. Answer in the language of the q
 const HISTORY_TURNS = 6;
 const HISTORY_ANSWER_CHARS = 1500;
 
+// The platform kills every invocation at 30 s (measured; not documented), so
+// ChatGPT gets at most `timeoutMs` and the Gemini fallback still fits after it.
+export const CHATGPT_BUDGET_MS = 20_000;
+
+// ChatGPT ran out of time while streaming; `partial` is what it had written.
+export class ChatGPTTimeout extends Error {
+  constructor(partial) {
+    super('ChatGPT vaqtida tugatmadi');
+    this.name = 'ChatGPTTimeout';
+    this.partial = partial;
+  }
+}
+
 // Returns { text, html, engine, conversation }.
 // onEvent — streaming callback ({ partial } / { wait }); without it the answer comes at once.
 // userId — ChatGPT (the owner's gpt-bridge) only for the owner; everyone else
 // is answered with their own API key.
-export async function askFree(question, { userId = null, conversation = null, keep = false, timeoutMs = 120_000, onEvent = null } = {}) {
+// A streamed answer cut by the time limit with text already shown throws
+// ChatGPTTimeout (caller keeps the partial); otherwise Gemini answers instead.
+export async function askFree(question, { userId = null, conversation = null, keep = false, timeoutMs = CHATGPT_BUDGET_MS, onEvent = null } = {}) {
   const cfg = (await isOwnerId(userId)) ? await getChatGPTConfig() : null;
   let failure = null;
   if (cfg) {
+    const deadline = Date.now() + timeoutMs;
+    let partial = '';
+    // The server sends {wait} every 5 s, so this also catches a stalled server.
+    const guarded = onEvent && (async (msg) => {
+      if (msg.partial != null) partial = msg.partial;
+      if (Date.now() > deadline) throw new ChatGPTTimeout(partial);
+      await onEvent(msg);
+    });
     try {
       const opts = { conversation, keep, timeoutMs };
-      const r = onEvent
-        ? await chatGPTStream(cfg, question, { ...opts, onEvent })
+      const r = guarded
+        ? await chatGPTStream(cfg, question, { ...opts, onEvent: guarded })
         : await chatGPT(cfg, question, opts);
       return { ...r, engine: 'ChatGPT' };
     } catch (e) {
       if (e?.name === 'GenerationStopped') throw e; // user pressed stop — no fallback
+      if (e?.name === 'ChatGPTTimeout' && e.partial) throw e; // keep what was shown
       failure = e;
       console.error('ChatGPT ask failed:', e.message ?? e);
     }
