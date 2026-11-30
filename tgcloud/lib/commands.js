@@ -122,6 +122,11 @@ export function helpText(isOwner, botUsername = 'bot_username') {
     '/uzovoz — o‘zbekcha ovoz: ayol/erkak, ohang, uslub, jonlilik (Gapiring)',
     '/limits — bugungi ovoz limitlari (qaysi model, nechta)',
     '/status — joriy holat',
+    '',
+    'ChatGPT:',
+    '/ask <savol> — bitta savolga javob',
+    '/chat — suhbat rejimi (har xabar ChatGPT’ga, eslab qoladi), /new — yangi suhbat, /stop — tarjimaga qaytish',
+    '@bot ask <savol> — istalgan chatda javob (inline)',
   ];
   const owner = [
     '',
@@ -130,6 +135,7 @@ export function helpText(isOwner, botUsername = 'bot_username') {
     '/delkey — kalitni o‘chirish',
     '/ttskey <kalit> — o‘zbekcha ovoz serveri (gapir) kaliti; /ttskey off — o‘chirish',
     '/model — Gemini modelini tanlash',
+    '/engine — matn tarjimasi: chatgpt yoki default (kalit)',
     '/users — foydalanuvchilar, ruxsatlar, ochiq rejim',
     '/allow <id> · /deny <id> — qo‘lda ruxsat berish/olish',
   ];

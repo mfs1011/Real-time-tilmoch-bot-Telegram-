@@ -4,6 +4,7 @@
 import { askClaude } from './claude.js';
 import { askGemini, listGeminiModels, DEFAULT_GEMINI_MODEL } from './gemini.js';
 import { getSetting, setSetting } from './settings.js';
+import { askChatGPT, getChatGPTConfig } from './chatgpt.js';
 
 export const PROVIDERS = {
   gemini: { label: 'Gemini', validate: (key) => listGeminiModels(key) },
@@ -52,8 +53,8 @@ export async function getProvider() {
   return { provider, key };
 }
 
-// Returns null when no key is set (caller falls back to Google Translate).
-export async function getLLM() {
+// The API-key provider (Gemini/Claude), or null when no key is set.
+export async function getKeyLLM() {
   const p = await getProvider();
   if (!p) return null;
   if (p.provider === 'gemini') {
@@ -61,4 +62,29 @@ export async function getLLM() {
     return { name: `gemini:${model}`, ask: (system, text) => askGemini(p.key, system, text, model) };
   }
   return { name: 'claude', ask: (system, text) => askClaude(p.key, system, text) };
+}
+
+// Text engine: `text_engine` = 'chatgpt' (our gpt-api server) or '' (API key).
+// ChatGPT falls back to the key provider when it fails or is slow.
+export async function getTextEngine() {
+  return (await getSetting('text_engine')) === 'chatgpt' && (await getChatGPTConfig()) ? 'chatgpt' : 'default';
+}
+
+// Returns null when no engine is available (caller falls back to Google Translate).
+export async function getLLM() {
+  const base = await getKeyLLM();
+  if ((await getTextEngine()) !== 'chatgpt') return base;
+  const cfg = await getChatGPTConfig();
+  return {
+    name: 'chatgpt',
+    ask: async (system, text) => {
+      try {
+        return await askChatGPT(cfg, system, text);
+      } catch (e) {
+        if (!base) throw e;
+        console.error('ChatGPT failed, fallback to', base.name, e.message ?? e);
+        return base.ask(system, text);
+      }
+    },
+  };
 }

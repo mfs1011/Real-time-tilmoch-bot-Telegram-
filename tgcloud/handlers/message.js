@@ -8,7 +8,10 @@ import {
   getFavLangs, setFavLangs, MAX_FAVS, setDialect,
 } from '../lib/settings.js';
 import { getEngine, translateAuto } from '../lib/translate.js';
-import { PROVIDERS, looksLikeKey, detectProviderByCall } from '../lib/llm.js';
+import { PROVIDERS, looksLikeKey, detectProviderByCall, getTextEngine } from '../lib/llm.js';
+import { getChatGPTConfig } from '../lib/chatgpt.js';
+import { askFree, askInChat, isChatMode, setChatMode } from '../lib/ask.js';
+import { createDraft, sendRich } from '../lib/stream.js';
 import { DEFAULT_GEMINI_MODEL } from '../lib/gemini.js';
 import { buildModelMenu } from '../lib/models_menu.js';
 import { LANGS, getLang, langsText } from '../lib/langs.js';
@@ -16,12 +19,13 @@ import { helpText, parseQuery, execute } from '../lib/commands.js';
 import { accessOf, requestAccess, setStatus, removeUser, buildUsersMenu } from '../lib/access.js';
 import { pickMedia, handleMedia, sendWithVoiceButton, sendSpeech, speechOpts } from '../lib/voice.js';
 import { langFor } from '../lib/dialects.js';
+import { syncCommands } from '../lib/bot_commands.js';
 import { ttsUsage, modelLabel, FREE_MODEL } from '../lib/tts.js';
 import { checkGapirKey, GAPIR_MAX_CHARS } from '../lib/gapir.js';
 import { buildUzMenu } from '../lib/uzvoice.js';
 import { buildDialectMenu, buildVoiceMenu, buildPersonaMenu } from '../lib/prefs_menu.js';
 
-const OWNER_ONLY = new Set(['/key', '/delkey', '/ttskey', '/model', '/users', '/allow', '/deny']);
+const OWNER_ONLY = new Set(['/key', '/delkey', '/ttskey', '/model', '/engine', '/users', '/allow', '/deny']);
 
 export default async function (message) {
   if (message.chat.type !== 'private') return;
@@ -75,12 +79,52 @@ export default async function (message) {
     }
   }
 
+  // Free-form answer: live draft while ChatGPT writes, then a formatted message.
+  const answerLive = async (ask) => {
+    const draft = createDraft(chat_id);
+    await draft.start();
+    return sendRich(chat_id, await ask(draft.onEvent));
+  };
+
+  // Chat mode: every plain message goes to ChatGPT (with memory) until /stop.
+  if (!cmd.startsWith('/') && (await isChatMode(message.from.id))) {
+    try {
+      return await answerLive((onEvent) => askInChat(message.from.id, msgText, { onEvent }));
+    } catch (e) {
+      console.error(e);
+      return reply(`⚠️ ${e.message ?? e}`);
+    }
+  }
+
   switch (cmd) {
+    case '/ask': {
+      if (!arg) return reply('Format: /ask <savol>\nMasalan: /ask Laravel Octane nima?');
+      try {
+        return await answerLive((onEvent) => askFree(arg, { onEvent }));
+      } catch (e) {
+        console.error(e);
+        return reply(`⚠️ ${e.message ?? e}`);
+      }
+    }
+
+    case '/chat':
+    case '/new':
+      await setChatMode(message.from.id, true);
+      return reply(cmd === '/new'
+        ? '🆕 Yangi suhbat boshlandi. Savolingizni yozing.'
+        : '💬 Suhbat rejimi yoqildi: endi har bir xabaringiz ChatGPT’ga boradi va u oldingi gaplarni eslab qoladi.\n/new — yangi suhbat, /stop — tarjima rejimiga qaytish.');
+
+    case '/stop':
+      await setChatMode(message.from.id, false);
+      return reply('🔁 Tarjima rejimiga qaytildi.');
+
     case '/start':
       // Deep link from the inline hint button: t.me/bot?start=persona
       if (arg === 'persona') return api.sendMessage({ chat_id, ...(await buildPersonaMenu(message.from.id)) });
     // falls through
     case '/help': {
+      // Keep Telegram's "/" menu in sync (cheap, idempotent); never block the reply on it.
+      if (isOwner) await syncCommands(message.from.id).catch((e) => console.error('setMyCommands', e));
       const me = await api.getMe();
       return reply(helpText(isOwner, me.username));
     }
@@ -141,6 +185,23 @@ export default async function (message) {
         console.error(e);
         return reply(`⚠️ ${e.message ?? e}\nQo‘lda: /model <model> (hozirgi: ${(await getSetting('gemini_model')) || DEFAULT_GEMINI_MODEL})`);
       }
+    }
+
+    case '/engine': {
+      // `/engine chatgpt` — text via our gpt-api server; `/engine default` — via the API key.
+      const want = arg.toLowerCase();
+      if (want === 'chatgpt') {
+        if (!(await getChatGPTConfig())) return reply('gpt-api manzili/tokeni sozlanmagan.');
+        await setSetting('text_engine', 'chatgpt');
+        return reply('✅ Matn tarjimalari endi ChatGPT orqali. Xato yoki sekin bo‘lsa, kalit (Gemini/Claude) ishlatiladi.');
+      }
+      if (want === 'default') {
+        await setSetting('text_engine', '');
+        return reply('✅ Matn tarjimalari kalit (Gemini/Claude) yoki Google orqali.');
+      }
+      return reply(`Hozirgi: ${await getTextEngine()}
+/engine chatgpt — ChatGPT (gpt-api server)
+/engine default — kalit / Google`);
     }
 
     case '/users':

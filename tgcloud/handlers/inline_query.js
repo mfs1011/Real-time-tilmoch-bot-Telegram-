@@ -16,6 +16,7 @@ import { voiceFileId, speechOpts, modelTag } from '../lib/voice.js';
 import { LANGS, getLang } from '../lib/langs.js';
 import { looksLikeKey } from '../lib/llm.js';
 import { settle, DEBOUNCE_MS } from '../lib/debounce.js';
+import { askFree, ASK_WORDS, TG_LIMIT } from '../lib/ask.js';
 
 const preview = (s, n = 120) => (s.length > n ? `${s.slice(0, n)}…` : s);
 const clip = (s, n = 60) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
@@ -46,6 +47,32 @@ export default async function (query) {
   const q = query.query.trim();
   if (!q) return hint(`Til kodi + matn: ${Object.keys(LANGS).slice(0, 8).join(' ')} …`);
   if (looksLikeKey(q)) return answer([], { cache_time: 0 });
+
+  // `ask <savol>` → free-form answer from ChatGPT (falls back to the API key).
+  const askMatch = q.match(/^(\S+)(?:\s+([\s\S]+))?$/);
+  if (askMatch && ASK_WORDS.includes(askMatch[1].toLowerCase())) {
+    const question = askMatch[2]?.trim();
+    if (!question) return hint('🤖 ChatGPT — savolingizni yozing');
+    // Wait longer than for translations: each request is a slow browser chat.
+    if (!(await settle(query.from.id, query.id, 1500))) return;
+    try {
+      const r = await askFree(question, { timeoutMs: 20_000 });
+      const by = r.engine === 'ChatGPT' ? '🤖 ChatGPT' : `🤖 ${r.engine}`;
+      const fit = (s) => (s.length > TG_LIMIT ? `${s.slice(0, TG_LIMIT - 1)}…` : s);
+      const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      // Formatted (HTML) when it fits, plain text otherwise.
+      const rich = (id, title, html, plain) => (html && html.length <= TG_LIMIT
+        ? { ...article(id, title, plain), input_message_content: { message_text: html, parse_mode: 'HTML', link_preview_options: { is_disabled: true } } }
+        : article(id, title, fit(plain)));
+      return answer([
+        rich('ask', by, r.html, r.text),
+        rich('ask_q', `${by} + savol`, r.html && `❓ <b>${esc(question)}</b>\n\n${r.html}`, `❓ ${question}\n\n${r.text}`),
+      ], { cache_time: 60 });
+    } catch (e) {
+      console.error(e);
+      return answer([], { cache_time: 0, button: { text: `⚠️ ${clip(String(e.message ?? e))}`, start_parameter: 'help' } });
+    }
+  }
 
   // Voice queries before there is text to speak → hints, never a TTS request.
   //   "say"            → all characters (button opens the /persona menu)
