@@ -1,6 +1,6 @@
-// The "/" command menu in Telegram. Everyone sees COMMON; the owner's private
-// chat additionally gets OWNER (BotCommandScopeChat). Synced on the owner's
-// /start or /help — setMyCommands is idempotent.
+// Bot setup synced on the owner's /start or /help (idempotent): the "/" command
+// menu — everyone sees COMMON, the owner's private chat also OWNER
+// (BotCommandScopeChat) — and guest mode.
 import { api } from 'sdk';
 
 const COMMON = [
@@ -42,4 +42,8 @@ export async function syncCommands(ownerId) {
       scope: { type: 'chat', chat_id: ownerId },
     });
   }
+  // Guest mode (reply to a message with @bot in any chat): on by default, so a
+  // fresh install needs no BotFather step for it. Idempotent.
+  await api.setMySettings({ supports_guest_queries: true })
+    .catch((e) => console.error('setMySettings guest', e.description ?? e.message ?? e));
 }
