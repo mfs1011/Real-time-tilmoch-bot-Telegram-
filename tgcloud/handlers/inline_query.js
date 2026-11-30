@@ -17,6 +17,7 @@ import { LANGS, getLang } from '../lib/langs.js';
 import { looksLikeKey } from '../lib/llm.js';
 import { settle, DEBOUNCE_MS } from '../lib/debounce.js';
 import { askFree, ASK_WORDS, TG_LIMIT } from '../lib/ask.js';
+import { RICH_LIMIT } from '../lib/stream.js';
 
 const preview = (s, n = 120) => (s.length > n ? `${s.slice(0, n)}…` : s);
 const clip = (s, n = 60) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
@@ -60,14 +61,25 @@ export default async function (query) {
       const by = r.engine === 'ChatGPT' ? '🤖 ChatGPT' : `🤖 ${r.engine}`;
       const fit = (s) => (s.length > TG_LIMIT ? `${s.slice(0, TG_LIMIT - 1)}…` : s);
       const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-      // Formatted (HTML) when it fits, plain text otherwise.
-      const rich = (id, title, html, plain) => (html && html.length <= TG_LIMIT
-        ? { ...article(id, title, plain), input_message_content: { message_text: html, parse_mode: 'HTML', link_preview_options: { is_disabled: true } } }
-        : article(id, title, fit(plain)));
+      // ChatGPT gives Telegram HTML; other engines (Gemini) answer in Markdown,
+      // sent as a rich message (Bot API 10.1). Plain text if Telegram refuses.
+      const rich = (id, title, html, md) => {
+        if (html && html.length <= TG_LIMIT) {
+          return { ...article(id, title, md), input_message_content: { message_text: html, parse_mode: 'HTML', link_preview_options: { is_disabled: true } } };
+        }
+        if (!html && md.length <= RICH_LIMIT) {
+          return { ...article(id, title, md), input_message_content: { rich_message: { markdown: md } } };
+        }
+        return article(id, title, fit(md));
+      };
+      const plainOnly = [article('ask', by, fit(r.text)), article('ask_q', `${by} + savol`, fit(`❓ ${question}\n\n${r.text}`))];
       return answer([
         rich('ask', by, r.html, r.text),
-        rich('ask_q', `${by} + savol`, r.html && `❓ <b>${esc(question)}</b>\n\n${r.html}`, `❓ ${question}\n\n${r.text}`),
-      ], { cache_time: 60 });
+        rich('ask_q', `${by} + savol`, r.html && `❓ <b>${esc(question)}</b>\n\n${r.html}`, `❓ **${question}**\n\n${r.text}`),
+      ], { cache_time: 60 }).catch((e) => {
+        console.error('rich inline answer rejected, sending plain:', e.description ?? e.message ?? e);
+        return answer(plainOnly, { cache_time: 60 });
+      });
     } catch (e) {
       console.error(e);
       return answer([], { cache_time: 0, button: { text: `⚠️ ${clip(String(e.message ?? e))}`, start_parameter: 'help' } });
