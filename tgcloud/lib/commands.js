@@ -12,14 +12,14 @@ export const CUSTOM = {
   fix: {
     title: '✏️ Imlo/grammatika tuzatildi',
     help: 'o‘zbekcha matndagi xatolarni tuzatadi',
-    run: (text) => runPrompt('fix',
-      `Fix spelling, punctuation and grammar of the Uzbek text inside <text> tags. Use Uzbek Latin script. Keep the meaning and tone. ${SAFE}`, text),
+    run: (text, userId) => runPrompt('fix',
+      `Fix spelling, punctuation and grammar of the Uzbek text inside <text> tags. Use Uzbek Latin script. Keep the meaning and tone. ${SAFE}`, text, userId),
   },
   rasmiy: {
     title: '🎩 Rasmiy uslubda',
     help: 'matnni rasmiy/ish uslubiga o‘giradi (o‘zbekcha)',
-    run: (text) => runPrompt('rasmiy',
-      `Rewrite the Uzbek text inside <text> tags in a polite, formal business style, in Uzbek Latin script. ${SAFE}`, text),
+    run: (text, userId) => runPrompt('rasmiy',
+      `Rewrite the Uzbek text inside <text> tags in a polite, formal business style, in Uzbek Latin script. ${SAFE}`, text, userId),
   },
 };
 
@@ -76,17 +76,17 @@ export function describe({ kind, code }) {
 export async function execute({ kind, code, text, userId }) {
   if (kind === 'custom') {
     const c = CUSTOM[code];
-    return { title: c.title, text: await c.run(text) };
+    return { title: c.title, text: await c.run(text, userId) };
   }
   if (kind === 'voice') {
     if (!code) return { title: '🔊 Ovozli', text, accent: null };
     const vl = await langFor(code, userId);
     const flag = getLang(code)?.flag ?? '🌐';
-    return { title: `🔊 ${flag} ${vl.name}`, text: await translate(text, code, vl.name), accent: vl.dialect };
+    return { title: `🔊 ${flag} ${vl.name}`, text: await translate(text, code, vl.name, userId), accent: vl.dialect };
   }
   const l = await langFor(code, userId);
   const flag = getLang(code)?.flag ?? '🌐';
-  return { title: `${flag} ${l.name}`, text: await translate(text, code, l.name), accent: l.dialect };
+  return { title: `${flag} ${l.name}`, text: await translate(text, code, l.name, userId), accent: l.dialect };
 }
 
 export function helpText(isOwner, botUsername = 'bot_username') {
@@ -112,6 +112,10 @@ export function helpText(isOwner, botUsername = 'bot_username') {
     '• 🔊 Ovozli tugmasi — tarjimani ovozli xabar qilib beradi',
     '/say <matn> — matnni o‘qib beradi, /say en <matn> — tarjima qilib o‘qiydi',
     '',
+    'Kalit (har kim o‘zinikini qo‘yadi, limit ham o‘ziniki):',
+    '/key <kalit> — Gemini kaliti (aistudio.google.com → Get API key, bepul)',
+    '/delkey — kalitni o‘chirish. Kalitsiz faqat Google Translate va bepul ovoz',
+    '',
     'Sozlamalar:',
     '/langs — barcha tillar ro‘yxati',
     '/lang en — standart tilingiz',
@@ -122,14 +126,20 @@ export function helpText(isOwner, botUsername = 'bot_username') {
     '/uzovoz — o‘zbekcha ovoz: ayol/erkak, ohang, uslub, jonlilik (Gapiring)',
     '/limits — bugungi ovoz limitlari (qaysi model, nechta)',
     '/status — joriy holat',
+    '',
+    'Savol-javob (egasida ChatGPT, boshqalarda o‘z Gemini kaliti):',
+    '/ask <savol> — bitta savolga javob',
+    '/chat — suhbat rejimi (eslab qoladi), /new — yangi suhbat, /stop — tarjimaga qaytish',
+    '@bot ask <savol> — istalgan chatda javob (inline)',
+    'Istalgan chatda xabarga javob qilib @bot yozing — bot o‘sha xabarga javob beradi (faqat sizga ishlaydi)',
   ];
   const owner = [
     '',
     'Egasi uchun:',
-    '/key <kalit> — Gemini yoki Claude kaliti (bot o‘zi aniqlaydi). Kalitsiz Google Translate ishlaydi',
-    '/delkey — kalitni o‘chirish',
+    '/key — sizda bu botning asosiy kaliti (ChatGPT ishlamasa ham shu ishlatiladi)',
     '/ttskey <kalit> — o‘zbekcha ovoz serveri (gapir) kaliti; /ttskey off — o‘chirish',
     '/model — Gemini modelini tanlash',
+    '/engine — matn tarjimasi: chatgpt yoki default (kalit)',
     '/users — foydalanuvchilar, ruxsatlar, ochiq rejim',
     '/allow <id> · /deny <id> — qo‘lda ruxsat berish/olish',
   ];

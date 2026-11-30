@@ -18,6 +18,9 @@ shaxsiy Telegram bot. **Telegram Serverless** ustida ishlaydi — server kerak e
   - qolgani — Gemini TTS modellari navbat bilan, limit tugasa — bepul Google ovozi
   - ovozlar keshlanadi, har bir ovoz ostida model nomi
 - **Emojilar o‘zgarmaydi** — tarjimada himoyalanadi
+- **Savol-javob** — `/ask`, suhbat rejimi (`/chat`), inline `@bot ask …`; javob jonli yoziladi (draft), ⏹ bilan to‘xtatiladi
+- **Guest mode** — istalgan chatda xabarga javob qilib `@bot` yozing, bot o‘sha xabarga javob beradi (faqat egasi va ruxsat berilganlar)
+- **Har kim o‘z kaliti bilan** — har bir foydalanuvchi `/key` bilan o‘z Gemini kalitini qo‘yadi va o‘z limitini sarflaydi; kalitsiz — faqat bepul Google tarjima va ovoz
 - **Ruxsatlar** — `/users`: so‘rovlar, ruxsat berish/olish, ochiq rejim
 
 ## Komandalar
@@ -30,12 +33,16 @@ shaxsiy Telegram bot. **Telegram Serverless** ustida ishlaydi — server kerak e
 | `/voice` · `/persona` | ovoz va personaj |
 | `/uzovoz` | o‘zbekcha ovoz (Gapiring): ayol/erkak, ohang, uslub, jonlilik |
 | `/say en matn` | tarjima qilib ovozli xabar |
-| `/limits` | bugungi TTS limitlari |
-| `/key <kalit>` · `/model` | (egasi) Gemini/Claude kaliti, model tanlash |
+| `/ask savol` · `/chat` · `/new` · `/stop` | savol-javob, suhbat rejimi |
+| `/key <kalit>` · `/delkey` | o‘z Gemini kalitingiz (har kim o‘zinikini) |
+| `/limits` · `/status` | o‘z TTS limitlaringiz, joriy holat |
+| `/model` · `/engine` | (egasi) Gemini modeli; matn dvijoki: ChatGPT yoki API kalit |
 | `/ttskey <kalit>` | (egasi) o‘zbekcha ovoz serveri (gapir) kaliti; `/ttskey off` |
 | `/users` · `/allow <id>` · `/deny <id>` | (egasi) foydalanuvchilar |
 
 ## Ishga tushirish
+
+### Minimal (server kerak emas, ~10 daqiqa)
 
 1. @BotFather: bot yarating, **Serverless**ni yoqing, `/setinline` bilan inline rejimni yoqing.
 2. Loyiha:
@@ -45,15 +52,26 @@ shaxsiy Telegram bot. **Telegram Serverless** ustida ishlaydi — server kerak e
    npx tgcloud push      # deploy
    npx tgcloud migrate   # bazani yaratish
    ```
-3. Botga `/start` — birinchi yozgan odam egasi bo‘ladi.
-4. Botga `/key <Gemini API kaliti>` (AI Studio). Kalitsiz Google Translate ishlaydi.
+3. Botga `/start` — birinchi yozgan odam egasi bo‘ladi. Shu paytda bot o‘zi "/" menyusini va guest mode’ni yoqadi.
+4. Botga `/key <Gemini API kaliti>` ([AI Studio](https://aistudio.google.com) → Get API key, bepul).
+
+### Boshqalar foydalanishi
+
+Boshqa odam o‘rnatishi shart emas: botga `/start` yozadi, egasi `/allow` qiladi (yoki `/users` → ochiq rejim),
+keyin u **o‘z** Gemini kalitini `/key` bilan qo‘yadi — egasining limiti sarflanmaydi.
+Kalit bot bazasida saqlanadi va egasi uni ko‘ra oladi; kalitni AI Studio’da "Gemini API only" bilan cheklash tavsiya qilinadi.
+
+### Ixtiyoriy (faqat egasi uchun, o‘z serveri kerak)
+
+- **ChatGPT** — `gpt-bridge` serveri (`gpt_url`, `gpt_token` sozlamalari), `/engine` bilan yoqiladi; ishlamasa Gemini javob beradi
+- **O‘zbekcha ovoz (Gapiring)** — `/ttskey <kalit>`; bo‘lmasa o‘zbekcha matnni Gemini yoki bepul ovoz o‘qiydi
 
 ## Tuzilishi
 
 ```
 tgcloud/
-  handlers/   message · inline_query · callback_query
-  lib/        tarjima, TTS/STT, tillar, dialektlar, ruxsatlar, kesh, debounce
+  handlers/   message · inline_query · callback_query · guest_message · stopped_message_generation
+  lib/        tarjima, savol-javob, TTS/STT, tillar, dialektlar, kalitlar, ruxsatlar, kesh, debounce
   lib/vendor/lame.js   MP3 kodlovchi
   schema.js   baza jadvallari
 ```

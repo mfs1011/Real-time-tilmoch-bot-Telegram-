@@ -54,13 +54,22 @@ function parseJsonObject(raw) {
 }
 
 // Free fallback when no LLM key is set (unofficial Google endpoint).
-async function googleTranslate(text, target) {
-  const url = 'https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&dt=t'
+async function googleCall(text, target, source) {
+  const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${source}&dt=t`
     + `&tl=${encodeURIComponent(target === 'zh' ? 'zh-CN' : target)}&q=${encodeURIComponent(text)}`;
   const res = await fetch(url);
   if (!res.ok) throw new Error(`Google Translate ${res.status}`);
   const data = await res.json();
   return (data?.[0] ?? []).map((part) => part[0]).join('').trim();
+}
+
+// Short Uzbek text is often detected as Hindi ("salom do'stim" → hi) and comes
+// back untranslated — then retry with the source fixed to Uzbek.
+const norm = (s) => s.toLowerCase().replace(/[‘’ʻʼ`]/g, "'").replace(/\s+/g, ' ').trim();
+async function googleTranslate(text, target) {
+  const out = await googleCall(text, target, 'auto');
+  if (target !== 'uz' && norm(out) === norm(text)) return googleCall(text, target, 'uz');
+  return out;
 }
 
 // Runs the LLM on emoji-protected text and restores the emojis afterwards.
@@ -70,12 +79,14 @@ async function askProtected(llm, system, text) {
   return { out, emojis };
 }
 
-export async function getEngine() {
-  return (await getLLM())?.name ?? 'google';
+// userId everywhere below: whose key is used (owner = bot key + ChatGPT,
+// others = their own key, or the free Google fallback without one).
+export async function getEngine(userId = null) {
+  return (await getLLM(userId))?.name ?? 'google';
 }
 
-export async function translate(text, code, langName) {
-  const llm = await getLLM();
+export async function translate(text, code, langName, userId = null) {
+  const llm = await getLLM(userId);
   const engine = llm?.name ?? 'google';
   return cached(`tr3:${engine}:${code}:${langName}:${text}`, async () => {
     if (!llm) return googleTranslate(text, code);
@@ -86,8 +97,8 @@ export async function translate(text, code, langName) {
 
 // Several target languages in ONE request — for the inline language picker.
 // langs: [{ code, name }]. Returns { code: translation }.
-export async function translateMany(text, langs) {
-  const llm = await getLLM();
+export async function translateMany(text, langs, userId = null) {
+  const llm = await getLLM(userId);
   const engine = llm?.name ?? 'google';
   const codes = langs.map((l) => l.code);
   const names = langs.map((l) => l.name).join('|');
@@ -108,8 +119,8 @@ export async function translateMany(text, langs) {
 
 // Auto direction for private chat: returns { from, to, translation }.
 // other: { code, name } — the language Uzbek text goes to.
-export async function translateAuto(text, other) {
-  const llm = await getLLM();
+export async function translateAuto(text, other, userId = null) {
+  const llm = await getLLM(userId);
   const engine = llm?.name ?? 'google';
   const json = await cached(`tra2:${engine}:${other.code}:${other.name}:${text}`, async () => {
     if (!llm) {
@@ -125,10 +136,10 @@ export async function translateAuto(text, other) {
 
 // Voice/audio/video note/image → { from, to, original, translation }. Gemini only.
 // kind: 'audio' | 'image'.
-export async function understandMedia(bytes, mimeType, kind, other) {
-  const p = await getProvider();
+export async function understandMedia(bytes, mimeType, kind, other, userId = null) {
+  const p = await getProvider(userId);
   if (p?.provider !== 'gemini') {
-    throw new Error('Ovoz va rasmni tushunish uchun Gemini kaliti kerak (/key).');
+    throw new Error('Ovoz va rasmni tushunish uchun o‘z Gemini kalitingiz kerak: /key <kalit> (aistudio.google.com, bepul).');
   }
   const model = (await getSetting('gemini_model')) || DEFAULT_GEMINI_MODEL;
   const raw = await askGeminiParts(p.key, MEDIA_SYSTEM(kind, other.name), [
@@ -145,9 +156,9 @@ export async function understandMedia(bytes, mimeType, kind, other) {
 }
 
 // Generic LLM-powered command (see lib/commands.js).
-export async function runPrompt(name, system, text) {
-  const llm = await getLLM();
-  if (!llm) throw new Error('Bu komanda uchun API kalit kerak: botga /key yuboring (Gemini yoki Claude).');
+export async function runPrompt(name, system, text, userId = null) {
+  const llm = await getLLM(userId);
+  if (!llm) throw new Error('Bu komanda uchun o‘z Gemini kalitingiz kerak: /key <kalit> (aistudio.google.com, bepul).');
   return cached(`cmd2:${llm.name}:${name}:${text}`, async () => {
     const { out, emojis } = await askProtected(llm, `${system}\n${EMOJI_RULE}`, text);
     return restoreEmojis(out.trim(), emojis);
