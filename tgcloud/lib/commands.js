@@ -119,6 +119,7 @@ export function helpText(isOwner, botUsername = 'bot_username') {
     '/dialect en — til dialektini tanlash (amerikacha/britancha …)',
     '/voice — ovoz tanlash (🎲 namunalar bilan)',
     '/persona — personaj: 🤖 robot, 🏴‍☠️ qaroqchi, 👴 bobo, 🎙 diktor …',
+    '/uzovoz — o‘zbekcha ovoz: ayol/erkak, ohang, uslub, jonlilik (Gapiring)',
     '/limits — bugungi ovoz limitlari (qaysi model, nechta)',
     '/status — joriy holat',
   ];
@@ -127,6 +128,7 @@ export function helpText(isOwner, botUsername = 'bot_username') {
     'Egasi uchun:',
     '/key <kalit> — Gemini yoki Claude kaliti (bot o‘zi aniqlaydi). Kalitsiz Google Translate ishlaydi',
     '/delkey — kalitni o‘chirish',
+    '/ttskey <kalit> — o‘zbekcha ovoz serveri (gapir) kaliti; /ttskey off — o‘chirish',
     '/model — Gemini modelini tanlash',
     '/users — foydalanuvchilar, ruxsatlar, ochiq rejim',
     '/allow <id> · /deny <id> — qo‘lda ruxsat berish/olish',
