@@ -1,7 +1,7 @@
 // Free-form questions: /ask, chat mode (/chat … /stop) and inline `ask …`.
 // ChatGPT (gpt-bridge server) first; if it fails, the API-key provider answers.
 import { chatGPT, chatGPTStream, getChatGPTConfig } from './chatgpt.js';
-import { getKeyLLM } from './llm.js';
+import { getKeyLLM, isOwnerId } from './llm.js';
 import { getSetting, setSetting } from './settings.js';
 
 export const ASK_WORDS = ['ask', 'gpt'];
@@ -15,8 +15,10 @@ const HISTORY_ANSWER_CHARS = 1500;
 
 // Returns { text, html, engine, conversation }.
 // onEvent — streaming callback ({ partial } / { wait }); without it the answer comes at once.
-export async function askFree(question, { conversation = null, keep = false, timeoutMs = 120_000, onEvent = null } = {}) {
-  const cfg = await getChatGPTConfig();
+// userId — ChatGPT (the owner's gpt-bridge) only for the owner; everyone else
+// is answered with their own API key.
+export async function askFree(question, { userId = null, conversation = null, keep = false, timeoutMs = 120_000, onEvent = null } = {}) {
+  const cfg = (await isOwnerId(userId)) ? await getChatGPTConfig() : null;
   let failure = null;
   if (cfg) {
     try {
@@ -31,8 +33,8 @@ export async function askFree(question, { conversation = null, keep = false, tim
       console.error('ChatGPT ask failed:', e.message ?? e);
     }
   }
-  const base = await getKeyLLM();
-  if (!base) throw failure ?? new Error('Savol uchun ChatGPT server yoki API kalit kerak.');
+  const base = await getKeyLLM(userId);
+  if (!base) throw failure ?? new Error('Savol uchun o‘z Gemini kalitingiz kerak: /key <kalit> (aistudio.google.com, bepul).');
   return { text: (await base.ask(KEY_SYSTEM, question)).trim(), html: null, engine: base.name, conversation: null };
 }
 
@@ -66,7 +68,7 @@ export async function askInChat(userId, question, { onEvent } = {}) {
   const conversation = (await getSetting(`chatconv:${userId}`)) || null;
   const history = conversation ? [] : await getHistory(userId);
   const prompt = conversation ? question : withHistory(history, question);
-  const r = await askFree(prompt, { conversation, keep: !conversation, onEvent });
+  const r = await askFree(prompt, { userId, conversation, keep: !conversation, onEvent });
 
   if (r.conversation) {
     await setSetting(`chatconv:${userId}`, r.conversation);

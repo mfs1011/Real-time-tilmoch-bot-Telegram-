@@ -56,7 +56,7 @@ export default async function (query) {
     // Wait longer than for translations: each request is a slow browser chat.
     if (!(await settle(query.from.id, query.id, 1500))) return;
     try {
-      const r = await askFree(question, { timeoutMs: 20_000 });
+      const r = await askFree(question, { userId: query.from.id, timeoutMs: 20_000 });
       const by = r.engine === 'ChatGPT' ? '🤖 ChatGPT' : `🤖 ${r.engine}`;
       const fit = (s) => (s.length > TG_LIMIT ? `${s.slice(0, TG_LIMIT - 1)}…` : s);
       const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -119,7 +119,7 @@ export default async function (query) {
       const langs = await Promise.all((await getFavLangs(query.from.id))
         .filter((c) => getLang(c))
         .map((c) => langFor(c, query.from.id)));
-      const out = await translateMany(parsed.text, langs);
+      const out = await translateMany(parsed.text, langs, query.from.id);
       return answer(langs.map(({ code, name }) => article(`fav_${code}`, `${getLang(code).flag} ${name}`, out[code])));
     }
 

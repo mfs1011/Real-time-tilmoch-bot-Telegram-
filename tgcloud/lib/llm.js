@@ -3,7 +3,7 @@
 // each provider's API, so new key formats need no code changes.
 import { askClaude } from './claude.js';
 import { askGemini, listGeminiModels, DEFAULT_GEMINI_MODEL } from './gemini.js';
-import { getSetting, setSetting } from './settings.js';
+import { getSetting, setSetting, getOwnerId } from './settings.js';
 import { askChatGPT, getChatGPTConfig } from './chatgpt.js';
 
 export const PROVIDERS = {
@@ -37,15 +37,33 @@ export async function detectProviderByCall(key, only) {
   throw new Error(errors.join('\n'));
 }
 
-export async function getProvider() {
-  const key = await getSetting('llm_key');
+// Whose key: the owner (and system tasks, userId null) use the bot-wide key
+// (`llm_key`/`llm_provider`); everyone else only their own (`ukey:<id>`/`uprov:<id>`)
+// — so other users never spend the owner's quota.
+export async function isOwnerId(userId) {
+  return !userId || userId === (await getOwnerId());
+}
+
+const keyNames = async (userId) => ((await isOwnerId(userId))
+  ? { key: 'llm_key', provider: 'llm_provider' }
+  : { key: `ukey:${userId}`, provider: `uprov:${userId}` });
+
+export async function setUserKey(userId, key, provider) {
+  const n = await keyNames(userId);
+  await setSetting(n.key, key ?? '');
+  await setSetting(n.provider, provider ?? '');
+}
+
+export async function getProvider(userId = null) {
+  const n = await keyNames(userId);
+  const key = await getSetting(n.key);
   if (!key) return null;
-  let provider = await getSetting('llm_provider');
+  let provider = await getSetting(n.provider);
   if (!PROVIDERS[provider]) {
-    // Key saved before llm_provider existed — detect once and remember.
+    // Key saved before the provider was stored — detect once and remember.
     try {
       provider = await detectProviderByCall(key);
-      await setSetting('llm_provider', provider);
+      await setSetting(n.provider, provider);
     } catch {
       return null;
     }
@@ -53,9 +71,9 @@ export async function getProvider() {
   return { provider, key };
 }
 
-// The API-key provider (Gemini/Claude), or null when no key is set.
-export async function getKeyLLM() {
-  const p = await getProvider();
+// The API-key provider (Gemini/Claude) for this user, or null when they have no key.
+export async function getKeyLLM(userId = null) {
+  const p = await getProvider(userId);
   if (!p) return null;
   if (p.provider === 'gemini') {
     const model = (await getSetting('gemini_model')) || DEFAULT_GEMINI_MODEL;
@@ -64,16 +82,17 @@ export async function getKeyLLM() {
   return { name: 'claude', ask: (system, text) => askClaude(p.key, system, text) };
 }
 
-// Text engine: `text_engine` = 'chatgpt' (our gpt-api server) or '' (API key).
-// ChatGPT falls back to the key provider when it fails or is slow.
-export async function getTextEngine() {
+// Text engine: `text_engine` = 'chatgpt' (gpt-bridge) or '' (API key).
+// ChatGPT is the owner's own server — only the owner uses it.
+export async function getTextEngine(userId = null) {
+  if (!(await isOwnerId(userId))) return 'default';
   return (await getSetting('text_engine')) === 'chatgpt' && (await getChatGPTConfig()) ? 'chatgpt' : 'default';
 }
 
 // Returns null when no engine is available (caller falls back to Google Translate).
-export async function getLLM() {
-  const base = await getKeyLLM();
-  if ((await getTextEngine()) !== 'chatgpt') return base;
+export async function getLLM(userId = null) {
+  const base = await getKeyLLM(userId);
+  if ((await getTextEngine(userId)) !== 'chatgpt') return base;
   const cfg = await getChatGPTConfig();
   return {
     name: 'chatgpt',

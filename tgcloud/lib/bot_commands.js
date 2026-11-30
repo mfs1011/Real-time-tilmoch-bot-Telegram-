@@ -5,8 +5,8 @@ import { api } from 'sdk';
 
 const COMMON = [
   ['help', 'Qo‘llanma'],
-  ['ask', 'ChatGPT’dan so‘rash'],
-  ['chat', 'ChatGPT bilan suhbat rejimi'],
+  ['ask', 'Savol berish'],
+  ['chat', 'Suhbat rejimi'],
   ['new', 'Suhbatni yangidan boshlash'],
   ['stop', 'Suhbat rejimidan chiqish'],
   ['say', 'Matnni ovozli xabar qilish: /say en salom'],
@@ -17,13 +17,13 @@ const COMMON = [
   ['voice', 'Ovoz tanlash'],
   ['persona', 'Personaj: robot, qaroqchi, bobo …'],
   ['uzovoz', 'O‘zbekcha ovoz sozlamalari'],
+  ['key', 'O‘z Gemini kalitingiz'],
+  ['delkey', 'Kalitni o‘chirish'],
   ['limits', 'Bugungi ovoz limitlari'],
   ['status', 'Joriy holat'],
 ];
 
 const OWNER = [
-  ['key', 'Gemini/Claude API kaliti'],
-  ['delkey', 'API kalitini o‘chirish'],
   ['ttskey', 'O‘zbekcha ovoz serveri kaliti'],
   ['model', 'Gemini modelini tanlash'],
   ['engine', 'Matn dvijoki (ChatGPT / API)'],

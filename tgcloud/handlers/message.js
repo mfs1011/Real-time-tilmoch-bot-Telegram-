@@ -8,7 +8,7 @@ import {
   getFavLangs, setFavLangs, MAX_FAVS, setDialect,
 } from '../lib/settings.js';
 import { getEngine, translateAuto } from '../lib/translate.js';
-import { PROVIDERS, looksLikeKey, detectProviderByCall, getTextEngine } from '../lib/llm.js';
+import { PROVIDERS, looksLikeKey, detectProviderByCall, getTextEngine, setUserKey, getProvider } from '../lib/llm.js';
 import { getChatGPTConfig } from '../lib/chatgpt.js';
 import { askFree, askInChat, isChatMode, setChatMode } from '../lib/ask.js';
 import { createDraft, sendRich, GenerationStopped } from '../lib/stream.js';
@@ -25,7 +25,8 @@ import { checkGapirKey, GAPIR_MAX_CHARS } from '../lib/gapir.js';
 import { buildUzMenu } from '../lib/uzvoice.js';
 import { buildDialectMenu, buildVoiceMenu, buildPersonaMenu } from '../lib/prefs_menu.js';
 
-const OWNER_ONLY = new Set(['/key', '/delkey', '/ttskey', '/model', '/engine', '/users', '/allow', '/deny']);
+// /key and /delkey are per user (everyone sets their own Gemini key), so not here.
+const OWNER_ONLY = new Set(['/ttskey', '/model', '/engine', '/users', '/allow', '/deny']);
 
 export default async function (message) {
   if (message.chat.type !== 'private') return;
@@ -49,8 +50,9 @@ export default async function (message) {
   const isOwner = access === 'owner';
 
   // A bare API key is never translated. Owner: treat as /key. Others: just drop it.
+  // Anyone with access can set their own key this way; strangers' keys are just deleted.
   if (msgText && looksLikeKey(msgText)) {
-    if (!isOwner) {
+    if (!access) {
       await api.deleteMessage({ chat_id, message_id: message.message_id }).catch(() => {});
       return reply('Bu kalitga o‘xshaydi — tarjima qilinmadi va o‘chirildi.');
     }
@@ -72,7 +74,7 @@ export default async function (message) {
 
   if (media) {
     try {
-      return await handleMedia(chat_id, media, await myLang());
+      return await handleMedia(chat_id, media, await myLang(), message.from.id);
     } catch (e) {
       console.error(e);
       return reply(`⚠️ ${e.message ?? e}`);
@@ -106,7 +108,7 @@ export default async function (message) {
     case '/ask': {
       if (!arg) return reply('Format: /ask <savol>\nMasalan: /ask Laravel Octane nima?');
       try {
-        return await answerLive((onEvent) => askFree(arg, { onEvent }));
+        return await answerLive((onEvent) => askFree(arg, { userId: message.from.id, onEvent }));
       } catch (e) {
         console.error(e);
         return reply(`⚠️ ${e.message ?? e}`);
@@ -151,10 +153,14 @@ export default async function (message) {
       } catch (e) {
         return reply(`❌ Kalit ishlamadi, saqlanmadi (xabaringiz o‘chirildi).\n${e.message ?? e}`);
       }
-      await setSetting('llm_key', key);
-      await setSetting('llm_provider', provider);
+      await setUserKey(message.from.id, key, provider);
       const label = PROVIDERS[provider].label;
-      return reply(`🔑 ${label} kaliti tekshirildi va saqlandi, xabaringiz o‘chirildi. Endi tarjimalar ${label} orqali.`);
+      return reply([
+        `🔑 ${label} kaliti tekshirildi va saqlandi, xabaringiz o‘chirildi.`,
+        isOwner
+          ? `Bu botning asosiy kaliti. Endi tarjimalar ${label} orqali.`
+          : `Endi tarjima, ovoz va savollaringiz shu kalit — o‘z limitingiz hisobidan ishlaydi.\n⚠️ Kalit bot bazasida saqlanadi va bot egasi uni ko‘ra oladi. Xavfsizlik uchun AI Studio’da kalitni “Gemini API only” bilan cheklang. O‘chirish: /delkey`,
+      ].join('\n'));
     }
 
     case '/uzovoz':
@@ -176,9 +182,8 @@ export default async function (message) {
     }
 
     case '/delkey':
-      await setSetting('llm_key', '');
-      await setSetting('llm_provider', '');
-      return reply('Kalit o‘chirildi. Endi Google Translate ishlatiladi.');
+      await setUserKey(message.from.id, '', '');
+      return reply('Kalitingiz o‘chirildi. Endi faqat bepul imkoniyatlar: Google Translate va bepul ovoz.');
 
     case '/model': {
       if (arg) {
@@ -283,7 +288,9 @@ export default async function (message) {
       return api.sendMessage({ chat_id, ...(await buildPersonaMenu(message.from.id)) });
 
     case '/limits': {
-      const rows = await ttsUsage();
+      const own = await getProvider(message.from.id);
+      if (!own && !isOwner) return reply('Sizda kalit yo‘q — ovozlar bepul Google ovozida. O‘z Gemini kalitingiz: /key <kalit>');
+      const rows = await ttsUsage(own?.provider === 'gemini' ? own.key : null, isOwner);
       const now = Date.now();
       const lines = rows.map(({ model, used, downUntil }) => {
         const down = downUntil > now ? ` — ⛔ limit tugagan, ~${Math.ceil((downUntil - now) / 60000)} daq.` : '';
@@ -302,9 +309,9 @@ export default async function (message) {
 
     case '/status': {
       const lang = await getDefaultLang(message.from.id);
-      if (!isOwner) return reply(`Standart tilingiz: ${lang}`);
-      const engine = await getEngine();
-      return reply(`Dvijok: ${engine === 'google' ? 'Google Translate (bepul)' : engine}\nStandart til: ${lang}`);
+      const engine = await getEngine(message.from.id);
+      const keyLine = isOwner ? '' : `\nKalit: ${(await getProvider(message.from.id)) ? 'o‘zingizniki ✅' : 'yo‘q — /key <kalit>'}`;
+      return reply(`Dvijok: ${engine === 'google' ? 'Google Translate (bepul)' : engine}\nStandart til: ${lang}${keyLine}`);
     }
 
     default: {
@@ -318,7 +325,7 @@ export default async function (message) {
           return await sendWithVoiceButton(chat_id, `${title}\n\n${text}`, parsed.kind === 'lang' ? text : null, accent, parsed.code);
         }
         const other = await myLang();
-        const r = await translateAuto(msgText, other);
+        const r = await translateAuto(msgText, other, message.from.id);
         const flag = (c) => getLang(c)?.flag ?? '🌐';
         return await sendWithVoiceButton(chat_id, `${flag(r.from)} ${r.from} → ${flag(r.to)} ${r.to}\n\n${r.translation}`,
           r.translation, r.to === other.code ? other.dialect : null, r.to);

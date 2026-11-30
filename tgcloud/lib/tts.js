@@ -40,8 +40,17 @@ export const ptDay = () => new Intl.DateTimeFormat('en-CA', {
   timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit',
 }).format(new Date());
 
-async function countUse(model) {
-  const k = `ttsuse:${ptDay()}:${model}`;
+// Quotas are per API key: every user spends their own. `kid` is a short hash
+// of the key (the key itself is never used in setting names); 'nokey' = no key.
+export function keyId(apiKey) {
+  if (!apiKey) return 'nokey';
+  let h = 5381;
+  for (let i = 0; i < apiKey.length; i++) h = ((h * 33) ^ apiKey.charCodeAt(i)) >>> 0;
+  return h.toString(36);
+}
+
+async function countUse(model, kid) {
+  const k = `ttsuse:${ptDay()}:${kid}:${model}`;
   await setSetting(k, Number((await getSetting(k)) || 0) + 1);
 }
 
@@ -52,18 +61,21 @@ function retryMs(message) {
   return ms > 0 ? ms : 3600 * 1000;
 }
 
-const isDown = async (model) => Number((await getSetting(`ttsdown:${model}`)) || 0) > Date.now();
-const markDown = (model, ms) => setSetting(`ttsdown:${model}`, Date.now() + ms);
+const isDown = async (model, kid) => Number((await getSetting(`ttsdown:${kid}:${model}`)) || 0) > Date.now();
+const markDown = (model, kid, ms) => setSetting(`ttsdown:${kid}:${model}`, Date.now() + ms);
 
-// For /limits: [{ model, used, downUntil }] incl. the free fallback.
-export async function ttsUsage() {
+// For /limits: [{ model, used, downUntil }] for this key, incl. the free fallback.
+// withGapir: show the owner's Uzbek voice server row.
+export async function ttsUsage(apiKey, withGapir = false) {
   const day = ptDay();
+  const kid = keyId(apiKey);
+  const models = [...(withGapir ? [GAPIR_MODEL] : []), ...(apiKey ? CHAIN.map((c) => c.model) : []), FREE_MODEL];
   const rows = [];
-  for (const { model } of [{ model: GAPIR_MODEL }, ...CHAIN, { model: FREE_MODEL }]) {
+  for (const model of models) {
     rows.push({
       model,
-      used: Number((await getSetting(`ttsuse:${day}:${model}`)) || 0),
-      downUntil: Number((await getSetting(`ttsdown:${model}`)) || 0),
+      used: Number((await getSetting(`ttsuse:${day}:${kid}:${model}`)) || 0),
+      downUntil: Number((await getSetting(`ttsdown:${kid}:${model}`)) || 0),
     });
   }
   return rows;
@@ -120,19 +132,20 @@ async function callGenerate(apiKey, model, text, voice) {
 
 // Returns { mime, bytes, model } or null if every Gemini model is out of quota.
 async function geminiTts(apiKey, text, voice, style) {
+  const kid = keyId(apiKey);
   for (const { api, model } of CHAIN) {
-    if (await isDown(model)) continue;
+    if (await isDown(model, kid)) continue;
     const r = api === 'interactions'
       ? await callInteractions(apiKey, model, text, voice, style)
       : await callGenerate(apiKey, model, text, voice);
     if (r.audio) {
-      await countUse(model);
+      await countUse(model, kid);
       return { mime: r.audio.mime, bytes: base64ToBytes(r.audio.data), model };
     }
     const msg = r.data.error?.message ?? 'audio yo‘q';
     console.warn(`${model} ${r.res.status}: ${msg.slice(0, 160)}`);
-    if (r.res.status === 429) await markDown(model, retryMs(msg));
-    else if (r.res.status === 404) await markDown(model, 24 * 3600 * 1000); // no access to this model
+    if (r.res.status === 429) await markDown(model, kid, retryMs(msg));
+    else if (r.res.status === 404) await markDown(model, kid, 24 * 3600 * 1000); // no access to this model
     else if (r.res.status === 503) continue; // overloaded right now — try the next one
     else if (r.res.status >= 500) continue;
     else throw new Error(`TTS xatosi (${model} ${r.res.status}): ${msg.slice(0, 160)}`);
@@ -169,7 +182,7 @@ function chunks(text, max = 180) {
   return out;
 }
 
-async function freeTts(text, lang) {
+async function freeTts(text, lang, kid) {
   const { tl, model } = freeVoiceFor(lang, text);
   const parts = [];
   for (const q of chunks(text)) {
@@ -182,7 +195,7 @@ async function freeTts(text, lang) {
   const mp3 = new Uint8Array(parts.reduce((n, c) => n + c.length, 0));
   let o = 0;
   for (const c of parts) { mp3.set(c, o); o += c.length; }
-  await countUse(FREE_MODEL);
+  await countUse(FREE_MODEL, kid);
   // Google Translate TTS MP3 is ~64 kbps.
   return { mp3, seconds: Math.max(1, Math.round((mp3.length * 8) / 64000)), model };
 }
@@ -239,13 +252,15 @@ function encodeMp3({ pcm, rate }) {
 // Returns { mp3: Uint8Array, seconds, model }. accent ("British") and style
 // ("a whisper") go to the Interactions API as speech_metadata.style.
 // lang: language code of `text` — needed for the free fallback (null = Uzbek/unknown).
-// Uzbek goes to gapir first (real Uzbek voice, no quota); apiKey null → no Gemini.
-export async function synthesize(apiKey, text, { voice = 'Kore', accent = null, style = null, lang = null, persona = null, uz = null } = {}) {
+// Uzbek goes to gapir first (real Uzbek voice) — the owner's server, so only
+// when `gapir` is true (owner). apiKey: the caller's own key; null → no Gemini.
+export async function synthesize(apiKey, text, { voice = 'Kore', accent = null, style = null, lang = null, persona = null, uz = null, gapir = false } = {}) {
   const body = text.slice(0, TTS_MAX_CHARS);
-  if (isUzbek(lang)) {
+  const kid = keyId(apiKey);
+  if (gapir && isUzbek(lang)) {
     const u = await gapirTts(body, { voice, persona, uz });
     if (u) {
-      await countUse(GAPIR_MODEL);
+      await countUse(GAPIR_MODEL, kid);
       return { ...encodeMp3(decodeAudio(u)), model: u.model };
     }
   }
@@ -254,5 +269,5 @@ export async function synthesize(apiKey, text, { voice = 'Kore', accent = null, 
     const g = await geminiTts(apiKey, body, voice, how);
     if (g) return { ...encodeMp3(decodeAudio(g)), model: g.model };
   }
-  return freeTts(body, lang);
+  return freeTts(body, lang, kid);
 }

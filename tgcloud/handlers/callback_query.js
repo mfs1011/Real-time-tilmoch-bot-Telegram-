@@ -21,7 +21,7 @@ export default async function (q) {
   const SAMPLE = 'Salom! Tarjimalaringizni shu ovozda o‘qib beraman.';
   const speakTo = async (chatId, text, opts, extra) => {
     try {
-      await sendSpeech(chatId, text, opts, extra);
+      await sendSpeech(chatId, text, { ...opts, userId: q.from.id }, extra); // the presser's own key
     } catch (e) {
       console.error(e);
       await api.sendMessage({ chat_id: q.from.id, text: `⚠️ ${e.message ?? e}` });
