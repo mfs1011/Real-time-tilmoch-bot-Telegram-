@@ -13,6 +13,8 @@ import { getFavLangs } from '../lib/settings.js';
 import { langFor, PERSONAS, findPersona, matchPersonas } from '../lib/dialects.js';
 import { VOICE_WORDS } from '../lib/commands.js';
 import { voiceFileId, speechOpts, modelTag } from '../lib/voice.js';
+import { findEngine, ENGINES, ttsUsage, CHAIN, modelLabel } from '../lib/tts.js';
+import { getProvider, isOwnerId } from '../lib/llm.js';
 import { LANGS, getLang } from '../lib/langs.js';
 import { looksLikeKey } from '../lib/llm.js';
 import { settle, DEBOUNCE_MS } from '../lib/debounce.js';
@@ -90,7 +92,29 @@ export default async function (query) {
   //   "say"            → all characters (button opens the /persona menu)
   //   "say q"          → characters starting with "q"
   //   "say qaroqchi"   → chosen; "say qaroqchi en" → language chosen too
-  const words = q.split(/\s+/);
+  let words = q.split(/\s+/);
+  // "say model" → which voice engines are left today (per the user's own key).
+  if (VOICE_WORDS.includes(words[0].toLowerCase()) && /^(model|modellar|engine)$/i.test(words[1] ?? '') && words.length === 2) {
+    const p = await getProvider(query.from.id);
+    const key = p?.provider === 'gemini' ? p.key : null;
+    const owner = await isOwnerId(query.from.id);
+    const rows = await ttsUsage(key, owner);
+    const alias = Object.fromEntries(Object.entries(ENGINES).filter(([a]) => a !== 'bepul').map(([a, m]) => [m, a]));
+    const DAILY = 10; // free-tier TTS quota per model (approx.)
+    const parts = rows.map((r) => {
+      const a = alias[r.model] ?? r.model;
+      if (r.model === 'google-translate' || r.model === 'gapir') return `${a} ∞`;
+      return r.downUntil > Date.now() ? `${a} ⛔` : `${a} ${Math.max(0, DAILY - r.used)}`;
+    });
+    // Not clipped: the whole list matters more than the 60-char hint rule.
+    return answer([], { cache_time: 0, button: { text: `🎛 ${parts.join(' · ')}`, start_parameter: 'persona' } });
+  }
+  // "say pro …" — an engine picked by hand; the hints below ignore it.
+  const pickedEngine = VOICE_WORDS.includes(words[0].toLowerCase()) && findEngine(words[1]);
+  if (pickedEngine) {
+    if (words.length === 2) return hint(`🎛 ${pickedEngine} (${modelLabel(ENGINES[pickedEngine])}) — til + matn`, 'persona');
+    words = [words[0], ...words.slice(2)];
+  }
   if (VOICE_WORDS.includes(words[0].toLowerCase()) && words.length <= 3) {
     const [, w1, w2] = words;
     const p = w1 && findPersona(w1);
@@ -139,7 +163,8 @@ export default async function (query) {
 
     if (parsed.kind === 'voice') {
       // Upload to the user's own chat with the bot to get a file_id (needs /start there).
-      const v = await voiceFileId(query.from.id, text, await speechOpts(query.from.id, accent, parsed.persona, parsed.code))
+      const opts = { ...(await speechOpts(query.from.id, accent, parsed.persona, parsed.code)), engine: parsed.engine };
+      const v = await voiceFileId(query.from.id, text, opts)
         .catch((e) => {
           if (/chat not found|blocked|forbidden/i.test(String(e.description ?? e.message))) {
             throw new Error('Avval botning o‘ziga /start yozing — ovoz u yerda tayyorlanadi.');

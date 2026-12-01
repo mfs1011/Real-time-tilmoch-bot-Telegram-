@@ -9,7 +9,7 @@ import {
 } from '../lib/settings.js';
 import { getEngine, translateAuto } from '../lib/translate.js';
 import { PROVIDERS, looksLikeKey, detectProviderByCall, getTextEngine, setUserKey, getProvider } from '../lib/llm.js';
-import { getChatGPTConfig } from '../lib/chatgpt.js';
+import { getChatGPTConfig, gptAuth, LOOPBACK_CALLBACK, gptJob, gptJobReset } from '../lib/chatgpt.js';
 import { askFree, askInChat, isChatMode, setChatMode } from '../lib/ask.js';
 import { createDraft, sendRich, GenerationStopped } from '../lib/stream.js';
 import { DEFAULT_GEMINI_MODEL } from '../lib/gemini.js';
@@ -23,10 +23,11 @@ import { syncCommands } from '../lib/bot_commands.js';
 import { ttsUsage, modelLabel, FREE_MODEL } from '../lib/tts.js';
 import { checkGapirKey, GAPIR_MAX_CHARS } from '../lib/gapir.js';
 import { buildUzMenu } from '../lib/uzvoice.js';
+import { getSignDefault, setSignDefault, SIGNATURE } from '../lib/business.js';
 import { buildDialectMenu, buildVoiceMenu, buildPersonaMenu } from '../lib/prefs_menu.js';
 
 // /key and /delkey are per user (everyone sets their own Gemini key), so not here.
-const OWNER_ONLY = new Set(['/ttskey', '/model', '/engine', '/users', '/allow', '/deny']);
+const OWNER_ONLY = new Set(['/ttskey', '/model', '/engine', '/users', '/allow', '/deny', '/gptlogin', '/gptstatus', '/gptlogout', '/gptlimits', '/imzo']);
 
 export default async function (message) {
   if (message.chat.type !== 'private') return;
@@ -69,6 +70,20 @@ export default async function (message) {
 
   if (OWNER_ONLY.has(cmd) && !isOwner) return reply('Bu komanda faqat bot egasi uchun.');
 
+  // ChatGPT sign-in, step 2: the owner pastes the callback URL the browser
+  // ended on. Its code is single-use and needs the verifier kept on the bridge.
+  if (isOwner && msgText.trim().startsWith(LOOPBACK_CALLBACK)) {
+    await api.deleteMessage({ chat_id, message_id: message.message_id }).catch(() => {});
+    const cfg = await getChatGPTConfig();
+    if (!cfg) return reply('ChatGPT serveri sozlanmagan (gpt_url, gpt_token).');
+    try {
+      const r = await gptAuth(cfg, 'finish', { callback_url: msgText.trim() });
+      return reply(`✅ ChatGPT ulandi${r.email ? ` (${r.email})` : ''}. Havolali xabaringiz o‘chirildi.\n/gptstatus — holat`);
+    } catch (e) {
+      return reply(`❌ ChatGPT ulanmadi: ${e.message ?? e}`);
+    }
+  }
+
   // The language Uzbek content is translated to (forwarded/media messages).
   const myLang = async () => langFor(await getDefaultLang(message.from.id), message.from.id);
 
@@ -82,6 +97,18 @@ export default async function (message) {
   }
 
   // Free-form answer: live draft while ChatGPT writes, then a formatted message.
+  // Owner's questions go to the bridge, which writes the full answer itself (no
+  // 30 s cut). Returns true if it took the question; otherwise answer here.
+  const handOff = async (question, mode) => {
+    if (!isOwner) return false;
+    const cfg = await getChatGPTConfig();
+    return cfg ? gptJob(cfg, { chatId: chat_id, question, mode }) : false;
+  };
+  const resetBridgeChat = async () => {
+    const cfg = isOwner ? await getChatGPTConfig() : null;
+    if (cfg) await gptJobReset(cfg, chat_id);
+  };
+
   const answerLive = async (ask) => {
     const draft = createDraft(chat_id);
     await draft.start();
@@ -100,6 +127,7 @@ export default async function (message) {
   // Chat mode: every plain message goes to ChatGPT (with memory) until /stop.
   if (!cmd.startsWith('/') && (await isChatMode(message.from.id))) {
     try {
+      if (await handOff(msgText, 'chat')) return;
       return await answerLive((onEvent) => askInChat(message.from.id, msgText, { onEvent }));
     } catch (e) {
       console.error(e);
@@ -111,6 +139,7 @@ export default async function (message) {
     case '/ask': {
       if (!arg) return reply('Format: /ask <savol>\nMasalan: /ask Laravel Octane nima?');
       try {
+        if (await handOff(arg, 'ask')) return;
         return await answerLive((onEvent) => askFree(arg, { userId: message.from.id, onEvent }));
       } catch (e) {
         console.error(e);
@@ -121,12 +150,14 @@ export default async function (message) {
     case '/chat':
     case '/new':
       await setChatMode(message.from.id, true);
+      await resetBridgeChat();
       return reply(cmd === '/new'
         ? '🆕 Yangi suhbat boshlandi. Savolingizni yozing.'
         : '💬 Suhbat rejimi yoqildi: endi har bir xabaringiz ChatGPT’ga boradi va u oldingi gaplarni eslab qoladi.\n/new — yangi suhbat, /stop — tarjima rejimiga qaytish.');
 
     case '/stop':
       await setChatMode(message.from.id, false);
+      await resetBridgeChat();
       return reply('🔁 Tarjima rejimiga qaytildi.');
 
     case '/start':
@@ -198,6 +229,100 @@ export default async function (message) {
       } catch (e) {
         console.error(e);
         return reply(`⚠️ ${e.message ?? e}\nQo‘lda: /model <model> (hozirgi: ${(await getSetting('gemini_model')) || DEFAULT_GEMINI_MODEL})`);
+      }
+    }
+
+    case '/gptlogin': {
+      // ChatGPT sign-in, step 1: the bridge makes PKCE/state and the authorize URL.
+      const cfg = await getChatGPTConfig();
+      if (!cfg) return reply('ChatGPT serveri sozlanmagan (gpt_url, gpt_token).');
+      try {
+        const { url } = await gptAuth(cfg, 'start');
+        return api.sendMessage({
+          chat_id,
+          text: [
+            '🔐 ChatGPT’ni ulash:',
+            '1. Pastdagi tugmani bosing (istalgan qurilmada) va ChatGPT akkauntingiz bilan kiring, ruxsat bering.',
+            `2. Brauzer «sahifa ochilmadi» deydi — bu normal. Manzil qatoridagi ${LOOPBACK_CALLBACK}?… havolani to‘liq nusxalab, shu chatga yuboring.`,
+            '',
+            'Bu bir marta qilinadi: keyin server tokenni o‘zi yangilab turadi.',
+            '',
+            'Havola 15 daqiqa amal qiladi.',
+          ].join('\n'),
+          reply_markup: { inline_keyboard: [[{ text: '🔐 ChatGPT’ga kirish', url }]] },
+        });
+      } catch (e) {
+        return reply(`❌ ${e.message ?? e}`);
+      }
+    }
+
+    case '/gptstatus': {
+      const cfg = await getChatGPTConfig();
+      if (!cfg) return reply('ChatGPT serveri sozlanmagan (gpt_url, gpt_token).');
+      try {
+        const s = await gptAuth(cfg, 'status');
+        if (!s.loggedIn) return reply(`ChatGPT: ulanmagan (${s.error ?? '—'}). Ulash: /gptlogin`);
+        return reply(`ChatGPT: ✅ ulangan\nModel: ${s.model}\nAccess token: ~${Math.max(0, Math.round(s.expiresInSec / 60))} daqiqa (o‘zi yangilanadi)\nJavoblar soni: ${s.served}`);
+      } catch (e) {
+        return reply(`❌ ChatGPT serveri javob bermadi: ${e.message ?? e}`);
+      }
+    }
+
+    case '/imzo': {
+      // Telegram Business answers go out under the owner's name; this decides
+      // whether they end with a "written by my bot" note by default.
+      const v = arg.trim().toLowerCase();
+      if (v === 'on' || v === 'off') await setSignDefault(v === 'on');
+      const on = await getSignDefault();
+      return reply([
+        `🤖 Imzo: ${on ? 'yoqilgan' : 'o‘chiq'} — Business javoblari oxirida “${SIGNATURE}” ${on ? 'chiqadi' : 'chiqmaydi'}.`,
+        '',
+        '/imzo on · /imzo off — doimiy holat',
+        'Bitta xabar uchun: “@real_time_tilmoch_bot +bot …” — imzo bilan, “-bot” — imzosiz.',
+      ].join('\n'));
+    }
+
+    case '/gptlimits': {
+      // OpenAI gives SIWC apps no plan-usage API: remaining quota and reset time
+      // live only at chatgpt.com/settings/usage. The bridge counts its own traffic.
+      const cfg = await getChatGPTConfig();
+      if (!cfg) return reply('ChatGPT serveri sozlanmagan (gpt_url, gpt_token).');
+      const usageButton = { inline_keyboard: [[{ text: '📊 ChatGPT → Usage', url: 'https://chatgpt.com/settings/usage' }]] };
+      try {
+        const s = await gptAuth(cfg, 'status');
+        const u = s.usage;
+        const fmt = (n) => Number(n || 0).toLocaleString('ru-RU');
+        const line = (label, b) => `${label}: ${b.requests} so‘rov · ${fmt(b.input + b.output)} token (${fmt(b.input)} kiruvchi, ${fmt(b.output)} chiquvchi)`;
+        const limit = u?.lastLimit
+          ? `⛔ Limit oxirgi marta tugagan: ${new Date(u.lastLimit.at).toLocaleString('ru-RU', { timeZone: 'Asia/Tashkent' })}`
+          : '✅ Limit hali tugamagan';
+        return api.sendMessage({
+          chat_id,
+          text: [
+            `🤖 ChatGPT — ${s.model}${s.loggedIn ? '' : ' (ulanmagan: /gptlogin)'}`,
+            '',
+            'Shu bot orqali:',
+            ...(u ? [line('  bugun', u.today), line('  7 kun', u.week), line('  shu oy', u.month)] : ['  —']),
+            '',
+            limit,
+            '',
+            'ℹ️ Qolgan limit va tiklanish vaqti faqat ChatGPT sozlamalarida ko‘rinadi (OpenAI buni API orqali bermaydi). Go tarifida bot Codex bilan umumiy oylik limitdan foydalanadi.',
+          ].join('\n'),
+          reply_markup: usageButton,
+        });
+      } catch (e) {
+        return api.sendMessage({ chat_id, text: `❌ ChatGPT serveri javob bermadi: ${e.message ?? e}`, reply_markup: usageButton });
+      }
+    }
+
+    case '/gptlogout': {
+      const cfg = await getChatGPTConfig();
+      if (!cfg) return reply('ChatGPT serveri sozlanmagan (gpt_url, gpt_token).');
+      try {
+        const r = await gptAuth(cfg, 'logout');
+        return reply(r.revoked ? '🔒 ChatGPT uzildi: token OpenAI’da bekor qilindi va o‘chirildi.' : '🔒 Token o‘chirildi (OpenAI’da bekor qilish tasdiqlanmadi).');
+      } catch (e) {
+        return reply(`❌ ${e.message ?? e}`);
       }
     }
 

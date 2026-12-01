@@ -63,7 +63,9 @@ export function createDraft(chat_id) {
 export const RICH_LIMIT = 32_768;
 
 export async function sendRich(chat_id, r) {
-  const fallback = r.engine === 'ChatGPT' ? '' : `${r.engine} (ChatGPT ishlamadi)`;
+  // Only mention ChatGPT when it was actually tried and failed (others never use it).
+  const fallback = !r.chatgptFailed ? ''
+    : r.chatgptLimit ? `${r.engine} — ChatGPT limiti tugagan (/gptlimits)` : `${r.engine} (ChatGPT ishlamadi)`;
   if (r.html) {
     const html = fallback ? `${r.html}\n\n<i>— ${esc(fallback)}</i>` : r.html;
     if (html.length <= TG_LIMIT) {

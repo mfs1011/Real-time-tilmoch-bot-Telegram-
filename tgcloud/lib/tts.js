@@ -21,6 +21,20 @@ export const CHAIN = [
   { api: 'generate', model: 'gemini-2.5-pro-preview-tts' },
 ];
 export const FREE_MODEL = 'google-translate';
+
+// Engines a user can pick by hand in inline mode: "say pro en salom".
+// 'auto' (default) = the chain above, then the free voice.
+export const ENGINES = {
+  lite: 'gemini-3.8-flash-lite-tts',
+  flash: 'gemini-3.8-flash-tts',
+  '3.1': 'gemini-3.1-flash-tts-preview',
+  '2.5': 'gemini-2.5-flash-preview-tts',
+  pro: 'gemini-2.5-pro-preview-tts',
+  free: 'google-translate',
+  bepul: 'google-translate',
+  gapir: 'gapir',
+};
+export const findEngine = (w) => (w && Object.hasOwn(ENGINES, w.toLowerCase()) ? w.toLowerCase() : null);
 // Uzbek has no Google voice: Latin text is read by the Turkish voice, Cyrillic by the Russian one.
 const FREE_UZ_LATIN = 'google-translate:tr';
 const FREE_UZ_CYRILLIC = 'google-translate:ru';
@@ -131,10 +145,15 @@ async function callGenerate(apiKey, model, text, voice) {
 }
 
 // Returns { mime, bytes, model } or null if every Gemini model is out of quota.
-async function geminiTts(apiKey, text, voice, style) {
+// only: one model picked by hand — no fallback, a spent quota is an error.
+async function geminiTts(apiKey, text, voice, style, only = null) {
   const kid = keyId(apiKey);
   for (const { api, model } of CHAIN) {
-    if (await isDown(model, kid)) continue;
+    if (only && model !== only) continue;
+    if (await isDown(model, kid)) {
+      if (only) throw new TtsQuotaError(`${modelLabel(model)} — bugungi limit tugagan. Boshqa model: say model`);
+      continue;
+    }
     const r = api === 'interactions'
       ? await callInteractions(apiKey, model, text, voice, style)
       : await callGenerate(apiKey, model, text, voice);
@@ -146,6 +165,7 @@ async function geminiTts(apiKey, text, voice, style) {
     console.warn(`${model} ${r.res.status}: ${msg.slice(0, 160)}`);
     if (r.res.status === 429) await markDown(model, kid, retryMs(msg));
     else if (r.res.status === 404) await markDown(model, kid, 24 * 3600 * 1000); // no access to this model
+    else if (only) throw new TtsQuotaError(`${modelLabel(model)} hozir ishlamayapti (${r.res.status}). Boshqa model: say model`);
     else if (r.res.status === 503) continue; // overloaded right now — try the next one
     else if (r.res.status >= 500) continue;
     else throw new Error(`TTS xatosi (${model} ${r.res.status}): ${msg.slice(0, 160)}`);
@@ -254,9 +274,27 @@ function encodeMp3({ pcm, rate }) {
 // lang: language code of `text` — needed for the free fallback (null = Uzbek/unknown).
 // Uzbek goes to gapir first (real Uzbek voice) — the owner's server, so only
 // when `gapir` is true (owner). apiKey: the caller's own key; null → no Gemini.
-export async function synthesize(apiKey, text, { voice = 'Kore', accent = null, style = null, lang = null, persona = null, uz = null, gapir = false } = {}) {
+export async function synthesize(apiKey, text, { voice = 'Kore', accent = null, style = null, lang = null, persona = null, uz = null, gapir = false, engine = null } = {}) {
   const body = text.slice(0, TTS_MAX_CHARS);
   const kid = keyId(apiKey);
+  // A hand-picked engine (inline "say pro …"): only that one.
+  if (engine && engine !== 'auto') {
+    const target = ENGINES[engine];
+    if (target === FREE_MODEL) return freeTts(body, lang, kid);
+    if (target === 'gapir') {
+      if (!gapir) throw new Error('Gapir ovozi faqat bot egasi uchun.');
+      if (!isUzbek(lang)) throw new Error('Gapir faqat o‘zbekcha gapiradi.');
+      const u = await gapirTts(body, { voice, persona, uz });
+      if (!u) throw new Error('Gapir serveri javob bermadi.');
+      await countUse(GAPIR_MODEL, kid);
+      return { ...encodeMp3(decodeAudio(u)), model: u.model };
+    }
+    if (!apiKey) throw new Error('Gemini ovozlari uchun Gemini kaliti kerak: /key <kalit>. Bepul ovoz: say free …');
+    const how = [style, accent && `a natural ${accent} accent`].filter(Boolean).join(', ') || null;
+    const g = await geminiTts(apiKey, body, voice, how, target);
+    if (!g) throw new TtsQuotaError(`${modelLabel(target)} — limit tugagan yoki ovoz qaytarmadi. Boshqa model: say model`);
+    return { ...encodeMp3(decodeAudio(g)), model: g.model };
+  }
   if (gapir && isUzbek(lang)) {
     const u = await gapirTts(body, { voice, persona, uz });
     if (u) {
