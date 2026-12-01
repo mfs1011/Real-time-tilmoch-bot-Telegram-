@@ -60,7 +60,7 @@ export async function sendWithVoiceButton(chat_id, body, speak, accent = null, l
 // ---- voice cache: same text + voice + style + accent → reuse Telegram file_id ----
 // Free (robotic) voices are kept only for the day, so a better Gemini voice is
 // made once the quota resets.
-const voiceKey = (text, o) => `voice2:${o.voice ?? ''}:${o.style ?? ''}:${o.accent ?? ''}:${o.lang ?? ''}${o.uz ? `:uz=${JSON.stringify(o.uz)}` : ''}:${text}`;
+const voiceKey = (text, o) => `voice2:${o.engine && o.engine !== 'auto' ? `e=${o.engine}:` : ''}${o.voice ?? ''}:${o.style ?? ''}:${o.accent ?? ''}:${o.lang ?? ''}${o.uz ? `:uz=${JSON.stringify(o.uz)}` : ''}:${text}`;
 
 async function getCachedVoice(key) {
   const raw = (await db.select().from(cache).where(eq(cache.key, key)).get())?.value;

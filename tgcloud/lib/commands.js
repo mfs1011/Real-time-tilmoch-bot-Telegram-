@@ -2,6 +2,7 @@
 // Language codes (lib/langs.js) are commands automatically. Add your own
 // commands to CUSTOM below — each takes the text and returns the text to send.
 import { LANGS, getLang, canonical } from './langs.js';
+import { findEngine } from './tts.js';
 import { translate, runPrompt } from './translate.js';
 import { getDefaultLang } from './settings.js';
 import { langFor, findPersona } from './dialects.js';
@@ -37,14 +38,21 @@ export async function parseQuery(query, userId) {
     if (VOICE_WORDS.includes(cmd)) {
       let rest = m[2].trim();
       let persona = null;
+      // Optional engine right after "say": say pro|flash|lite|3.1|2.5|free|gapir …
+      let engine = null;
+      const em = rest.match(/^(\S+)\s+([\s\S]+)$/);
+      if (em && findEngine(em[1])) {
+        engine = findEngine(em[1]);
+        rest = em[2].trim();
+      }
       const pm = rest.match(/^(\S+)\s+([\s\S]+)$/);
       if (pm && findPersona(pm[1])) {
         persona = findPersona(pm[1]).id;
         rest = pm[2].trim();
       }
       const v = rest.match(/^(\S+)\s+([\s\S]+)$/);
-      if (v && getLang(v[1])) return { kind: 'voice', code: canonical(v[1]), text: v[2].trim(), explicit: true, userId, persona };
-      return { kind: 'voice', code: null, text: rest, explicit: true, userId, persona };
+      if (v && getLang(v[1])) return { kind: 'voice', code: canonical(v[1]), text: v[2].trim(), explicit: true, userId, persona, engine };
+      return { kind: 'voice', code: null, text: rest, explicit: true, userId, persona, engine };
     }
     if (getLang(cmd)) return { kind: 'lang', code: canonical(cmd), text: m[2].trim(), explicit: true, userId };
     if (CUSTOM[cmd]) return { kind: 'custom', code: cmd, text: m[2].trim(), explicit: true, userId };
@@ -140,6 +148,9 @@ export function helpText(isOwner, botUsername = 'bot_username') {
     '/ttskey <kalit> — o‘zbekcha ovoz serveri (gapir) kaliti; /ttskey off — o‘chirish',
     '/model — Gemini modelini tanlash',
     '/engine — matn tarjimasi: chatgpt yoki default (kalit)',
+    '/gptlogin · /gptstatus · /gptlogout — ChatGPT akkauntini ulash (rasmiy Sign in with ChatGPT)',
+    '/gptlimits — ChatGPT foydalanishi (bot orqali) va Usage sahifasiga havola',
+    '/imzo on|off — Business javoblari oxirida “🤖 Bu javobni botim yozdi” (bitta xabarga: +bot / -bot)',
     '/users — foydalanuvchilar, ruxsatlar, ochiq rejim',
     '/allow <id> · /deny <id> — qo‘lda ruxsat berish/olish',
   ];

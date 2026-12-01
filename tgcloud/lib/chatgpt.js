@@ -1,6 +1,7 @@
-// ChatGPT through our gpt-bridge server (Playwright + chatgpt.com), see
-// ~/Projects/experiment/gpt-bridge. The web UI has no system prompt, so
-// instructions and text go in one message.
+// ChatGPT through our bridge server: siwc-bridge (official Sign in with ChatGPT +
+// Responses API, ~/Projects/experiment/siwc-bridge) or the older gpt-bridge
+// (Playwright). Same /v1/chat API. No system prompt, so instructions and text
+// go in one message.
 // The runtime has no setTimeout: time limits are enforced by the server (timeout_ms).
 import { fetch } from 'sdk';
 import { getSetting } from './settings.js';
@@ -24,6 +25,8 @@ function request({ url, token }, body) {
 }
 
 function errorFor(status, error) {
+  // siwc-bridge answers 429 with "ChatGPT limiti tugadi: …" when the plan limit is hit.
+  if (status === 429 && /limit/i.test(error ?? '')) return Object.assign(new Error(error), { limit: true });
   if (status === 429) return new Error('ChatGPT band, birozdan keyin urinib ko‘ring.');
   if (status === 504) return new Error('ChatGPT javob bermadi (timeout).');
   return new Error(`ChatGPT ${status}: ${error ?? 'xato'}`);
@@ -82,3 +85,65 @@ export async function chatGPTStream(cfg, prompt, { conversation = null, keep = f
 export async function askChatGPT(cfg, system, userText) {
   return (await chatGPT(cfg, `${system}\n\n${userText}`)).text;
 }
+
+// ---- ChatGPT sign-in through siwc-bridge (owner only) ----
+// The bridge serves POST /v1/auth/{start,finish,logout,status} next to /v1/chat.
+export const LOOPBACK_CALLBACK = 'http://127.0.0.1:1455/auth/callback';
+
+export async function gptAuth(cfg, action, body = {}) {
+  const url = cfg.url.replace(/\/v1\/chat\/?$/, `/v1/auth/${action}`);
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${cfg.token}` },
+    body: JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error ?? `bridge ${res.status}`);
+  return data;
+}
+
+// ---- long answers written by the bridge (no 30 s Serverless limit) ----
+async function bridgePost(cfg, path, body) {
+  const res = await fetch(cfg.url.replace(/\/v1\/chat\/?$/, path), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${cfg.token}` },
+    body: JSON.stringify(body),
+  });
+  return { status: res.status, data: await res.json().catch(() => ({})) };
+}
+
+// Hands a question to the bridge, which streams the answer into the chat itself.
+// true → the bridge took it; false → answer here (bridge down, not signed in,
+// ChatGPT limit hit recently, no BOT_TOKEN on the bridge).
+// inlineMessageId: a guest answer (placeholder already sent) for the bridge to edit.
+// business: { connectionId, replyTo, notifyChatId } — answer as the owner (Telegram Business).
+export async function gptJob(cfg, { chatId, question, mode, inlineMessageId, business }) {
+  try {
+    const body = inlineMessageId ? { inline_message_id: inlineMessageId, question }
+      : business ? { business_connection_id: business.connectionId, chat_id: chatId, reply_to: business.replyTo, notify_chat_id: business.notifyChatId, suffix: business.suffix || undefined, question }
+      : { chat_id: chatId, question, mode };
+    const r = await bridgePost(cfg, '/v1/jobs', body);
+    if (r.status !== 202) console.warn('bridge job refused:', r.status, r.data?.error);
+    return r.status === 202;
+  } catch (e) {
+    console.warn('bridge job failed:', e.message ?? e);
+    return false;
+  }
+}
+
+// Media answers on the bridge (Gemini Files API): the bot can't send big files
+// out itself ("Max serialized size reached"). geminiKey is the owner's own key,
+// sent to his own bridge per request and not stored there.
+export async function fileJob(cfg, body) {
+  try {
+    const r = await bridgePost(cfg, '/v1/jobs/file', body);
+    if (r.status !== 202) console.warn('bridge file job refused:', r.status, r.data?.error);
+    return r.status === 202;
+  } catch (e) {
+    console.warn('bridge file job failed:', e.message ?? e);
+    return false;
+  }
+}
+
+export const gptJobStop = (cfg, chatId, draftId) => bridgePost(cfg, '/v1/jobs/stop', { chat_id: chatId, draft_id: draftId }).catch(() => null);
+export const gptJobReset = (cfg, chatId) => bridgePost(cfg, '/v1/jobs/reset', { chat_id: chatId }).catch(() => null);

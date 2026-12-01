@@ -3,6 +3,7 @@
 // checks this flag on its next update and ends the answer there.
 import { setSetting } from '../lib/settings.js';
 import { stopKey } from '../lib/stream.js';
+import { getChatGPTConfig, gptJobStop } from '../lib/chatgpt.js';
 
 export default async function (stopped) {
   const draftId = stopped.draft_id ?? stopped.message?.draft_id;
@@ -12,4 +13,7 @@ export default async function (stopped) {
     return;
   }
   await setSetting(stopKey(chatId, draftId), '1');
+  // The answer may be streamed by the bridge instead (long answers) — tell it too.
+  const cfg = await getChatGPTConfig();
+  if (cfg) await gptJobStop(cfg, chatId, draftId);
 }
